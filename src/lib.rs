@@ -8,6 +8,9 @@ pub mod overlay;
 pub mod tray;
 pub mod web;
 
+#[cfg(feature = "glass")]
+pub mod glass;
+
 use achievements::{AchievementNotification, AchievementWatcher};
 use backup::SaveArchiver;
 use config::load_config;
@@ -122,6 +125,19 @@ pub fn set_windows_startup(enable: bool) -> Result<(bool, String), String> {
     if !exe_name.starts_with("sager") {
         return Err(format!("{} is not Sager itself; start with Windows not configured", exe_path.display()));
     }
+
+    // The glass window is only a front end. When the tray app sits beside it,
+    // start that instead, so Windows sign-in gets the tray icon and background
+    // backups even if the window is never opened.
+    let exe_path = if exe_name == "sager-glass.exe" {
+        exe_path
+            .parent()
+            .map(|dir| dir.join("sager.exe"))
+            .filter(|p| p.exists())
+            .unwrap_or(exe_path)
+    } else {
+        exe_path
+    };
 
     let installed = lnk.exists();
     if enable && installed {

@@ -403,6 +403,15 @@ thread_local! {
 }
 
 pub fn open_dashboard() {
+    // Prefer the native Liquid Glass window when it was built next to the
+    // tray app. Without it, fall back to the browser dashboard as before.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(glass) = exe.parent().map(|dir| dir.join("sager-glass.exe")) {
+            if glass.exists() && std::process::Command::new(&glass).spawn().is_ok() {
+                return;
+            }
+        }
+    }
     DASHBOARD_URL.with(|c| {
         let url = c.borrow().clone();
         let _ = open::that(&url);

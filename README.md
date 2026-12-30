@@ -4,7 +4,7 @@
 <h1 align="center">Sager</h1>
 <p align="center">
   Achievements pop up like in Steam. Your game saves back up to Google Drive by themselves.<br>
-  One tiny exe, no window, no login, no telemetry.
+  One tiny app, no account, no login, no telemetry.
 </p>
 <p align="center">
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Pure%20Rust-orange.svg" alt="Rust"></a>
@@ -29,6 +29,20 @@ Ready-to-go binaries for every release are published on the [Releases tab](https
 > # -> target\release\sager.exe
 > ```
 
+### Liquid Glass window
+
+Sager also comes with a native Liquid Glass window, built with [rust-glass](https://github.com/MasterKPG/rust-glass). It is a front end for the same engine as the tray app: Overview, Game saves, Cloud backups, Achievements and restores, and Settings, in one dark glass window with no browser and no external assets.
+
+```powershell
+cargo build --release --bin sager
+cargo build --release --features glass --bin sager-glass
+.\install.ps1
+```
+
+`install.ps1` copies both apps to `%LOCALAPPDATA%\Programs\Sager` (no admin rights needed) and adds a Start menu entry named **Sager**. After that, type `Sager` in the Windows search bar and press Enter. It also registers `sager` for Win+R. `.\install.ps1 -Uninstall` removes the app; your settings and backups stay.
+
+When `sager-glass.exe` sits next to `sager.exe`, the tray menu's *Open Sager* opens the window instead of the browser dashboard. Without the `glass` feature, the default build stays a single tiny `sager.exe` and the dashboard at `http://127.0.0.1:3939` works as before.
+
 ## What it does
 
 - **Achievement notifications** — Watches Goldberg / Steam emulator save folders and shows a Steam-style in-game toast with the authentic unlock chime the moment you unlock something.
@@ -40,14 +54,14 @@ Ready-to-go binaries for every release are published on the [Releases tab](https
 
 | What | How |
 |---|---|
-| Open your dashboard | Click the tray icon (or right-click → *Open Sager*) |
+| Open Sager | Type `Sager` in the Windows search bar, or click the tray icon (or right-click → *Open Sager*) |
 | Back up everything | *Back up all games* button, or right-click tray → *Back up all games now* |
 | Restore a save | Dashboard → *Cloud backups* → *Restore* |
 | Turn achievements sound off / change backup frequency | Dashboard → *Settings* |
 | Start it with Windows | Dashboard → *Settings* → *Start with Windows* |
 | Quit | Right-click tray → *Exit* |
 
-The dashboard lives at `http://127.0.0.1:3939` — one page: backups, restores, achievements, four settings.
+The browser dashboard still lives at `http://127.0.0.1:3939` — one page: backups, restores, achievements, four settings.
 
 ## Where things live
 
