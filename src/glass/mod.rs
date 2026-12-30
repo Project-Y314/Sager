@@ -1,8 +1,9 @@
-//! The native Liquid Glass window for Sager (`sager-glass.exe`).
+//! The native black-and-white Liquid Glass tray popup for Sager (`sager-glass.exe`).
 //!
-//! One window, five views: Overview, Game saves, Cloud backups, Achievements
-//! and Settings. It is a front end for the same local engine the tray app
-//! runs; see [`api`] for how the window finds or starts that engine.
+//! Styled like a compact VPN companion (CyberGhost-inspired): lives in the
+//! system tray toolbar, pops up above the taskbar on click, and offers five
+//! minimal views: Home, Backups, Trophies, Dual Subtitles (In Progress, not
+//! started), and Settings.
 
 mod api;
 mod backdrop;
@@ -13,34 +14,39 @@ mod rows;
 use api::{Achievement, Api, Backend, Backup, Game, Status};
 use backdrop::Backdrop;
 use rust_glass::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
-/// The one accent color: primary actions, selection and focus.
-pub const ACCENT: Color = Color::hex(0x3b8bff);
+/// Monochrome graphite accent so built-in toggles, sliders, focus rings and
+/// active indicators stay crisp black-and-white with legible white labels.
+pub const ACCENT: Color = Color::gray(0.36);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
-    Overview,
-    Games,
+    Home,
     Backups,
     Achievements,
+    Subtitles,
     Settings,
 }
 
-pub const PAGES: [Page; 5] = [Page::Overview, Page::Games, Page::Backups, Page::Achievements, Page::Settings];
+pub const PAGES: [Page; 5] = [
+    Page::Home,
+    Page::Backups,
+    Page::Achievements,
+    Page::Subtitles,
+    Page::Settings,
+];
 
-const NAV: [(Icon, &str); 5] = [
-    (Icon::Home, "Overview"),
-    (Icon::Folder, "Game saves"),
-    (Icon::Layers, "Cloud backups"),
-    (Icon::Star, "Achievements"),
+const TABS: [(Icon, &str); 5] = [
+    (Icon::Home, "Home"),
+    (Icon::Layers, "Backups"),
+    (Icon::Star, "Trophies"),
+    (Icon::Window, "Subs"),
     (Icon::Gear, "Settings"),
 ];
 
-/// Data that comes from the engine: not asked for yet, on its way, here, or
-/// failed before anything arrived.
 pub enum Load<T> {
     Loading,
     Ready(T),
@@ -61,14 +67,28 @@ const N_GAMES: usize = 1;
 const N_BACKUPS: usize = 2;
 const N_ACH: usize = 3;
 
+pub struct DecodedPhoto {
+    key: String,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
 pub enum Msg {
     Status(u64, Result<Status, String>),
     Games(Result<Vec<Game>, String>),
     Backups(Result<Vec<(String, Vec<Backup>)>, String>),
     Achievements(Result<Vec<Achievement>, String>),
+    PhotoLoaded(String, Option<DecodedPhoto>),
     BackupDone(Result<String, String>),
     RestoreDone(Result<String, String>),
-    ConfigDone { result: Result<(), String>, note: Option<&'static str>, reload_backups: bool },
+    DestinationDone(Result<(String, Vec<api::Destination>), String>),
+    FolderPicked(Result<Option<String>, String>),
+    PreviewDone(Result<String, String>),
+    ConfigDone {
+        result: Result<(), String>,
+        note: Option<&'static str>,
+    },
     StartupDone(Result<(bool, String), String>),
     DriveStarted(Result<String, String>),
     FolderOpened(Result<(), String>),
@@ -76,6 +96,7 @@ pub enum Msg {
 
 pub enum Busy {
     BackupAll,
+    BackupSource,
     BackupGame(String),
     Restore(String),
 }
@@ -83,7 +104,8 @@ pub enum Busy {
 impl Busy {
     pub fn label(&self) -> String {
         match self {
-            Busy::BackupAll => "Backing up all games…".to_string(),
+            Busy::BackupAll => "Backing up all games & trophies…".to_string(),
+            Busy::BackupSource => "Backing up to selected source…".to_string(),
             Busy::BackupGame(name) => format!("Backing up {name}…"),
             Busy::Restore(name) => format!("Restoring {name}…"),
         }
@@ -113,10 +135,30 @@ pub struct AlertBox {
 
 pub enum Action {
     BackupAll,
-    BackupGame { name: String, source_path: String },
+    BackupSource(String),
+    BackupGame {
+        name: String,
+        source_path: String,
+        destination_id: Option<String>,
+    },
     AskRestore(RestoreRequest),
-    OpenFolder,
+    RestoreAchievements(Option<String>),
+    SelectSource(Option<String>),
+    ToggleSource {
+        id: String,
+        enabled: bool,
+    },
+    ToggleSourceAchievements {
+        id: String,
+        achievements: bool,
+    },
+    AddSource(String),
+    BrowseNewSource,
+    RefreshSources,
+    RemoveSource(String),
+    OpenSource(String),
     StartDrive,
+    PreviewPopup,
     Retry,
     Go(Page),
     SetAutoBackup(bool),
@@ -124,8 +166,6 @@ pub enum Action {
     SetNotifications(bool),
     SetSound(bool),
     SetStartup(bool),
-    SaveBackupDir(String),
-    ClearSearch,
 }
 
 pub struct SagerGlass {
@@ -147,19 +187,22 @@ pub struct SagerGlass {
     last_bg_error: Option<String>,
     last_tick: f64,
     started: bool,
-    /// Bumped by every settings change, so a status answer that was already
-    /// on its way with older values is dropped.
     epoch: u64,
 
     pub busy: Option<Busy>,
     pub games_query: String,
+    pub selected_source: Option<String>,
+    pub new_source_path: String,
     pub expanded: HashSet<String>,
     restore_dialog: Option<RestoreDialog>,
     alert: Option<AlertBox>,
 
-    pub dir_edit: String,
-    dir_edit_from: String,
     pub interval_hours: i32,
+
+    /// Steam achievement photos uploaded to the GPU.
+    photos: HashMap<String, Option<ImageId>>,
+    photo_bytes: HashMap<String, DecodedPhoto>,
+    photo_inflight: HashSet<String>,
 }
 
 impl SagerGlass {
@@ -170,7 +213,7 @@ impl SagerGlass {
             tx,
             rx,
             pending: 0,
-            page: Page::Overview,
+            page: Page::Home,
             shown: None,
             appear: Spring::new(0.0),
             backdrop: Backdrop::new(),
@@ -185,12 +228,15 @@ impl SagerGlass {
             epoch: 0,
             busy: None,
             games_query: String::new(),
+            selected_source: None,
+            new_source_path: String::new(),
             expanded: HashSet::new(),
             restore_dialog: None,
             alert: None,
-            dir_edit: String::new(),
-            dir_edit_from: String::new(),
-            interval_hours: 12,
+            interval_hours: 1,
+            photos: HashMap::new(),
+            photo_bytes: HashMap::new(),
+            photo_inflight: HashSet::new(),
         }
     }
 
@@ -198,7 +244,78 @@ impl SagerGlass {
         self.backend.api()
     }
 
-    // ----- talking to the engine -------------------------------------------
+    pub fn photo_for(&self, a: &Achievement) -> Option<ImageId> {
+        self.photos.get(&a.photo_key()).copied().flatten()
+    }
+
+    /// Loads the real Steam achievement photo on a background thread (local
+    /// cache first, then Steam CDN) and uploads it to the GPU on arrival.
+    pub fn ensure_photo(&mut self, a: &Achievement, ctx: &Context) {
+        let key = a.photo_key();
+        if self.photos.contains_key(&key) || self.photo_inflight.contains(&key) {
+            return;
+        }
+        // Keep a small worker queue; the next achievements are scheduled as
+        // these finish rather than starting hundreds of downloads at once.
+        if self.photo_inflight.len() >= 12 {
+            return;
+        }
+        self.photo_inflight.insert(key.clone());
+
+        let icon_path = a.icon_path.clone();
+        let icon_url = a.icon_url.clone();
+        let app_id = a.app_id.clone();
+        let ach_id = a.id.clone();
+        let ach_title = a.title.clone();
+        let tx = self.tx.clone();
+        let waker = ctx.waker();
+
+        std::thread::spawn(move || {
+            let local = icon_path
+                .as_deref()
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_file())
+                .or_else(|| {
+                    app_id
+                        .as_deref()
+                        .zip(icon_url.as_deref())
+                        .and_then(|(id, url)| {
+                            crate::achievements::steam_images::ensure_icon(id, url)
+                        })
+                })
+                .or_else(|| {
+                    crate::achievements::steam_images::resolve_icon(
+                        app_id.as_deref(),
+                        &ach_id,
+                        true,
+                        true,
+                    )
+                })
+                .or_else(|| {
+                    crate::achievements::steam_images::resolve_icon(
+                        app_id.as_deref(),
+                        &ach_title,
+                        true,
+                        false,
+                    )
+                });
+
+            let decoded = local
+                .as_deref()
+                .and_then(|p| crate::achievements::steam_images::load_rgba(p, 96))
+                .map(|(width, height, rgba)| DecodedPhoto {
+                    key: key.clone(),
+                    width,
+                    height,
+                    rgba,
+                });
+
+            let _ = tx.send(Msg::PhotoLoaded(key, decoded));
+            if let Some(w) = waker {
+                w.wake();
+            }
+        });
+    }
 
     fn spawn<F>(&mut self, ctx: &Context, f: F)
     where
@@ -231,8 +348,9 @@ impl SagerGlass {
 
     fn refresh_backups(&mut self, ctx: &Context) {
         let api = self.api();
+        let dest = self.selected_source.clone();
         self.loaded_at[N_BACKUPS] = ctx.time;
-        self.spawn(ctx, move || Msg::Backups(api.backups()));
+        self.spawn(ctx, move || Msg::Backups(api.backups(dest.as_deref())));
     }
 
     fn refresh_achievements(&mut self, ctx: &Context) {
@@ -248,40 +366,43 @@ impl SagerGlass {
         self.refresh_achievements(ctx);
     }
 
-    /// Loads what `page` shows. Only data older than `max_age` seconds (or
-    /// all of it with `force`) is asked for again.
     fn refresh_page(&mut self, ctx: &Context, page: Page, force: bool, max_age: f64) {
         let now = ctx.time;
-        let mut want = [false; 4];
+        let stale = |i: usize, loaded: &[f64; 4]| force || now - loaded[i] > max_age;
         match page {
-            Page::Overview => want = [true, true, true, true],
-            Page::Games => {
-                want[N_STATUS] = true;
-                want[N_GAMES] = true;
-                want[N_BACKUPS] = true;
+            Page::Home => {
+                if stale(N_STATUS, &self.loaded_at) {
+                    self.refresh_status(ctx);
+                }
+                if stale(N_GAMES, &self.loaded_at) {
+                    self.refresh_games(ctx);
+                }
+                if stale(N_ACH, &self.loaded_at) {
+                    self.refresh_achievements(ctx);
+                }
             }
             Page::Backups => {
-                want[N_STATUS] = true;
-                want[N_BACKUPS] = true;
+                if stale(N_STATUS, &self.loaded_at) {
+                    self.refresh_status(ctx);
+                }
+                if stale(N_GAMES, &self.loaded_at) {
+                    self.refresh_games(ctx);
+                }
+                if stale(N_BACKUPS, &self.loaded_at) {
+                    self.refresh_backups(ctx);
+                }
             }
             Page::Achievements => {
-                want[N_STATUS] = true;
-                want[N_ACH] = true;
+                if stale(N_ACH, &self.loaded_at) {
+                    self.refresh_achievements(ctx);
+                }
             }
-            Page::Settings => want[N_STATUS] = true,
-        }
-        let stale = |i: usize, loaded: &[f64; 4]| force || now - loaded[i] > max_age;
-        if want[N_STATUS] && stale(N_STATUS, &self.loaded_at) {
-            self.refresh_status(ctx);
-        }
-        if want[N_GAMES] && stale(N_GAMES, &self.loaded_at) {
-            self.refresh_games(ctx);
-        }
-        if want[N_BACKUPS] && stale(N_BACKUPS, &self.loaded_at) {
-            self.refresh_backups(ctx);
-        }
-        if want[N_ACH] && stale(N_ACH, &self.loaded_at) {
-            self.refresh_achievements(ctx);
+            Page::Subtitles => {}
+            Page::Settings => {
+                if stale(N_STATUS, &self.loaded_at) {
+                    self.refresh_status(ctx);
+                }
+            }
         }
     }
 
@@ -291,19 +412,29 @@ impl SagerGlass {
     }
 
     fn apply_status(&mut self, s: Status) {
-        if self.dir_edit_from != s.backup_dir {
-            self.dir_edit = s.backup_dir.clone();
-            self.dir_edit_from = s.backup_dir.clone();
+        self.interval_hours =
+            ((s.auto_backup_interval_minutes as f32 / 60.0).round() as i32).clamp(1, 24);
+        if self.selected_source.is_none()
+            || !s
+                .destinations
+                .iter()
+                .any(|d| Some(d.id.as_str()) == self.selected_source.as_deref())
+        {
+            self.selected_source = s.destinations.first().map(|d| d.id.clone());
         }
-        self.interval_hours = ((s.auto_backup_interval_minutes as f32 / 60.0).round() as i32).clamp(1, 24);
         self.status = Load::Ready(s);
     }
 
-    fn fail_load<T>(load: &mut Load<T>, err: String, what: &str, ctx: &mut Context, last: &mut Option<String>) {
+    fn fail_load<T>(
+        load: &mut Load<T>,
+        err: String,
+        what: &str,
+        ctx: &mut Context,
+        last: &mut Option<String>,
+    ) {
         if load.ready().is_some() {
-            // Keep showing the last good list; say once that it is not fresh.
             if last.as_deref() != Some(err.as_str()) {
-                ctx.toast(Some(Icon::Warning), format!("Couldn't refresh {what}. Check that Sager is still running."));
+                ctx.toast(Some(Icon::Warning), format!("Couldn't refresh {what}."));
                 *last = Some(err);
             }
         } else {
@@ -312,7 +443,9 @@ impl SagerGlass {
     }
 
     fn handle(&mut self, msg: Msg, ctx: &mut Context) {
-        self.pending = self.pending.saturating_sub(1);
+        if !matches!(msg, Msg::PhotoLoaded(..)) {
+            self.pending = self.pending.saturating_sub(1);
+        }
         match msg {
             Msg::Status(epoch, res) => {
                 if epoch != self.epoch {
@@ -323,7 +456,9 @@ impl SagerGlass {
                         self.last_bg_error = None;
                         self.apply_status(s);
                     }
-                    Err(e) => Self::fail_load(&mut self.status, e, "Sager's status", ctx, &mut self.last_bg_error),
+                    Err(e) => {
+                        Self::fail_load(&mut self.status, e, "status", ctx, &mut self.last_bg_error)
+                    }
                 }
             }
             Msg::Games(res) => match res {
@@ -331,29 +466,52 @@ impl SagerGlass {
                     self.last_bg_error = None;
                     self.games = Load::Ready(g);
                 }
-                Err(e) => Self::fail_load(&mut self.games, e, "the game list", ctx, &mut self.last_bg_error),
+                Err(e) => {
+                    Self::fail_load(&mut self.games, e, "games", ctx, &mut self.last_bg_error)
+                }
             },
             Msg::Backups(res) => match res {
                 Ok(groups) => {
                     self.last_bg_error = None;
-                    if matches!(self.backups, Load::Loading | Load::Failed(_)) {
+                    if self.expanded.is_empty() {
                         if let Some(name) = latest_group(&groups) {
                             self.expanded.insert(name);
                         }
                     }
                     self.backups = Load::Ready(groups);
                 }
-                Err(e) => Self::fail_load(&mut self.backups, e, "the backup list", ctx, &mut self.last_bg_error),
+                Err(e) => Self::fail_load(
+                    &mut self.backups,
+                    e,
+                    "backups",
+                    ctx,
+                    &mut self.last_bg_error,
+                ),
             },
             Msg::Achievements(res) => match res {
                 Ok(a) => {
                     self.last_bg_error = None;
                     self.achievements = Load::Ready(a);
                 }
-                Err(e) => {
-                    Self::fail_load(&mut self.achievements, e, "achievements", ctx, &mut self.last_bg_error)
-                }
+                Err(e) => Self::fail_load(
+                    &mut self.achievements,
+                    e,
+                    "achievements",
+                    ctx,
+                    &mut self.last_bg_error,
+                ),
             },
+            Msg::PhotoLoaded(key, decoded) => {
+                self.photo_inflight.remove(&key);
+                if let Some(d) = decoded {
+                    let id = ctx.add_image(d.width, d.height, d.rgba.clone());
+                    self.photos.insert(key.clone(), Some(id));
+                    self.photo_bytes.insert(key, d);
+                } else {
+                    self.photos.insert(key, None);
+                }
+                ctx.request_repaint();
+            }
             Msg::BackupDone(res) => {
                 self.busy = None;
                 match res {
@@ -361,9 +519,7 @@ impl SagerGlass {
                         let ok = api::message_ok(&message);
                         ctx.toast(Some(if ok { Icon::Check } else { Icon::Warning }), message);
                     }
-                    Err(e) => {
-                        ctx.toast(Some(Icon::Warning), format!("The backup didn't finish. {e}"));
-                    }
+                    Err(e) => ctx.toast(Some(Icon::Warning), format!("Backup failed. {e}")),
                 }
                 self.refresh_status(ctx);
                 self.refresh_games(ctx);
@@ -375,40 +531,65 @@ impl SagerGlass {
                     Ok(message) => {
                         let ok = api::message_ok(&message);
                         self.alert = Some(AlertBox {
-                            title: if ok { "Restore complete".into() } else { "Restore failed".into() },
+                            title: if ok {
+                                "Restore complete".into()
+                            } else {
+                                "Restore failed".into()
+                            },
                             message,
                             open: true,
                         });
                     }
                     Err(e) => {
-                        self.alert = Some(AlertBox { title: "Restore failed".into(), message: e, open: true });
+                        self.alert = Some(AlertBox {
+                            title: "Restore failed".into(),
+                            message: e,
+                            open: true,
+                        });
                     }
                 }
                 self.refresh_status(ctx);
-                self.refresh_games(ctx);
                 self.refresh_backups(ctx);
+                self.refresh_achievements(ctx);
             }
-            Msg::ConfigDone { result, note, reload_backups } => match result {
+            Msg::DestinationDone(res) => match res {
+                Ok((message, list)) => {
+                    let ok = api::message_ok(&message);
+                    if let Load::Ready(s) = &mut self.status {
+                        s.destinations = list;
+                    }
+                    self.new_source_path.clear();
+                    ctx.toast(Some(if ok { Icon::Check } else { Icon::Warning }), message);
+                    self.refresh_status(ctx);
+                    self.refresh_backups(ctx);
+                }
+                Err(e) => ctx.toast(Some(Icon::Warning), format!("Source update failed. {e}")),
+            },
+            Msg::FolderPicked(res) => match res {
+                Ok(Some(path)) => {
+                    let api = self.api();
+                    let body = serde_json::json!({ "action": "add", "path": path });
+                    self.spawn(ctx, move || {
+                        Msg::DestinationDone(api.destination_action(&body))
+                    });
+                }
+                Ok(None) => {}
+                Err(e) => ctx.toast(Some(Icon::Warning), format!("Couldn't open picker. {e}")),
+            },
+            Msg::PreviewDone(res) => match res {
+                Ok(message) => ctx.toast(Some(Icon::Bell), message),
+                Err(e) => ctx.toast(Some(Icon::Warning), e),
+            },
+            Msg::ConfigDone { result, note } => match result {
                 Ok(()) => {
                     if let Some(note) = note {
                         ctx.toast(Some(Icon::Check), note);
                     }
-                    if reload_backups {
-                        // Let the status answer refill the folder field.
-                        self.dir_edit_from.clear();
-                        self.epoch += 1;
-                        self.refresh_status(ctx);
-                        self.refresh_backups(ctx);
-                    }
                 }
                 Err(e) => {
-                    ctx.toast(Some(Icon::Warning), format!("That setting wasn't saved. {e}"));
-                    // Put the switches back to what the engine has.
+                    ctx.toast(Some(Icon::Warning), format!("Setting not saved. {e}"));
                     self.epoch += 1;
                     self.refresh_status(ctx);
-                    if reload_backups {
-                        self.refresh_backups(ctx);
-                    }
                 }
             },
             Msg::StartupDone(res) => match res {
@@ -416,52 +597,128 @@ impl SagerGlass {
                     if let Load::Ready(s) = &mut self.status {
                         s.startup_enabled = enabled;
                     }
-                    ctx.toast(Some(if enabled { Icon::Check } else { Icon::Info }), message);
+                    ctx.toast(
+                        Some(if enabled { Icon::Check } else { Icon::Info }),
+                        message,
+                    );
                 }
                 Err(e) => {
-                    ctx.toast(Some(Icon::Warning), format!("Couldn't change the startup setting. {e}"));
+                    ctx.toast(Some(Icon::Warning), e);
                     self.epoch += 1;
                     self.refresh_status(ctx);
                 }
             },
             Msg::DriveStarted(res) => match res {
                 Ok(message) => ctx.toast(Some(Icon::Info), message),
-                Err(e) => ctx.toast(Some(Icon::Warning), format!("Couldn't start Google Drive. {e}")),
+                Err(e) => ctx.toast(Some(Icon::Warning), e),
             },
-            Msg::FolderOpened(Err(e)) => {
-                ctx.toast(Some(Icon::Warning), format!("Couldn't open the backups folder. {e}"));
-            }
+            Msg::FolderOpened(Err(e)) => ctx.toast(Some(Icon::Warning), e),
             Msg::FolderOpened(Ok(())) => {}
         }
     }
-
-    // ----- actions from the page -------------------------------------------
 
     fn apply(&mut self, action: Action, ctx: &mut Context) {
         match action {
             Action::BackupAll => {
                 if self.busy.is_some() {
-                    ctx.toast(Some(Icon::Info), "A backup or restore is already running. It will finish in a moment.");
                     return;
                 }
                 self.busy = Some(Busy::BackupAll);
                 let api = self.api();
                 self.spawn(ctx, move || Msg::BackupDone(api.backup_all()));
             }
-            Action::BackupGame { name, source_path } => {
+            Action::BackupSource(id) => {
+                if self.busy.is_some() {
+                    return;
+                }
+                self.busy = Some(Busy::BackupSource);
+                let api = self.api();
+                self.spawn(ctx, move || Msg::BackupDone(api.backup_destination(&id)));
+            }
+            Action::BackupGame {
+                name,
+                source_path,
+                destination_id,
+            } => {
                 if self.busy.is_some() {
                     return;
                 }
                 self.busy = Some(Busy::BackupGame(name.clone()));
                 let api = self.api();
-                self.spawn(ctx, move || Msg::BackupDone(api.backup_game(&name, &source_path)));
+                self.spawn(ctx, move || {
+                    Msg::BackupDone(api.backup_game(&name, &source_path, destination_id.as_deref()))
+                });
             }
             Action::AskRestore(req) => {
-                self.restore_dialog = Some(RestoreDialog { req, open: true, fired: false });
+                self.restore_dialog = Some(RestoreDialog {
+                    req,
+                    open: true,
+                    fired: false,
+                });
             }
-            Action::OpenFolder => {
+            Action::RestoreAchievements(dest_id) => {
+                if self.busy.is_some() {
+                    return;
+                }
+                self.busy = Some(Busy::Restore("achievements".into()));
                 let api = self.api();
-                self.spawn(ctx, move || Msg::FolderOpened(api.open_folder()));
+                self.spawn(ctx, move || {
+                    Msg::RestoreDone(api.restore_achievements(dest_id.as_deref()))
+                });
+            }
+            Action::SelectSource(id) => {
+                if self.selected_source != id {
+                    self.selected_source = id;
+                    self.expanded.clear();
+                    self.refresh_backups(ctx);
+                }
+            }
+            Action::ToggleSource { id, enabled } => {
+                let api = self.api();
+                let body = serde_json::json!({ "action": "toggle", "id": id, "enabled": enabled });
+                self.spawn(ctx, move || {
+                    Msg::DestinationDone(api.destination_action(&body))
+                });
+            }
+            Action::ToggleSourceAchievements { id, achievements } => {
+                let api = self.api();
+                let body = serde_json::json!({ "action": "toggle", "id": id, "achievements": achievements });
+                self.spawn(ctx, move || {
+                    Msg::DestinationDone(api.destination_action(&body))
+                });
+            }
+            Action::AddSource(path) => {
+                let path = path.trim().to_string();
+                if path.is_empty() {
+                    return;
+                }
+                let api = self.api();
+                let body = serde_json::json!({ "action": "add", "path": path });
+                self.spawn(ctx, move || {
+                    Msg::DestinationDone(api.destination_action(&body))
+                });
+            }
+            Action::BrowseNewSource => {
+                let api = self.api();
+                self.spawn(ctx, move || Msg::FolderPicked(api.pick_folder()));
+            }
+            Action::RefreshSources => {
+                let api = self.api();
+                let body = serde_json::json!({ "action": "refresh" });
+                self.spawn(ctx, move || {
+                    Msg::DestinationDone(api.destination_action(&body))
+                });
+            }
+            Action::RemoveSource(id) => {
+                let api = self.api();
+                let body = serde_json::json!({ "action": "remove", "id": id });
+                self.spawn(ctx, move || {
+                    Msg::DestinationDone(api.destination_action(&body))
+                });
+            }
+            Action::OpenSource(id) => {
+                let api = self.api();
+                self.spawn(ctx, move || Msg::FolderOpened(api.open_destination(&id)));
             }
             Action::StartDrive => {
                 let api = self.api();
@@ -469,9 +726,11 @@ impl SagerGlass {
                 self.loaded_at[N_STATUS] = f64::NEG_INFINITY;
                 ctx.request_repaint_after(Duration::from_secs(3));
             }
-            Action::Retry => {
-                self.refresh_page(ctx, self.page, true, 0.0);
+            Action::PreviewPopup => {
+                let api = self.api();
+                self.spawn(ctx, move || Msg::PreviewDone(api.preview_achievement()));
             }
+            Action::Retry => self.refresh_page(ctx, self.page, true, 0.0),
             Action::Go(page) => self.navigate(page, ctx),
             Action::SetAutoBackup(v) => {
                 self.epoch += 1;
@@ -480,7 +739,10 @@ impl SagerGlass {
                 }
                 let api = self.api();
                 let patch = serde_json::json!({ "auto_backup_enabled": v });
-                self.spawn(ctx, move || Msg::ConfigDone { result: api.save_config(&patch), note: None, reload_backups: false });
+                self.spawn(ctx, move || Msg::ConfigDone {
+                    result: api.save_config(&patch),
+                    note: None,
+                });
             }
             Action::SetIntervalHours(h) => {
                 self.epoch += 1;
@@ -490,7 +752,10 @@ impl SagerGlass {
                 }
                 let api = self.api();
                 let patch = serde_json::json!({ "auto_backup_interval_minutes": minutes });
-                self.spawn(ctx, move || Msg::ConfigDone { result: api.save_config(&patch), note: None, reload_backups: false });
+                self.spawn(ctx, move || Msg::ConfigDone {
+                    result: api.save_config(&patch),
+                    note: None,
+                });
             }
             Action::SetNotifications(v) => {
                 self.epoch += 1;
@@ -499,7 +764,10 @@ impl SagerGlass {
                 }
                 let api = self.api();
                 let patch = serde_json::json!({ "notifications_enabled": v });
-                self.spawn(ctx, move || Msg::ConfigDone { result: api.save_config(&patch), note: None, reload_backups: false });
+                self.spawn(ctx, move || Msg::ConfigDone {
+                    result: api.save_config(&patch),
+                    note: None,
+                });
             }
             Action::SetSound(v) => {
                 self.epoch += 1;
@@ -508,7 +776,10 @@ impl SagerGlass {
                 }
                 let api = self.api();
                 let patch = serde_json::json!({ "sound_enabled": v });
-                self.spawn(ctx, move || Msg::ConfigDone { result: api.save_config(&patch), note: None, reload_backups: false });
+                self.spawn(ctx, move || Msg::ConfigDone {
+                    result: api.save_config(&patch),
+                    note: None,
+                });
             }
             Action::SetStartup(v) => {
                 self.epoch += 1;
@@ -518,25 +789,8 @@ impl SagerGlass {
                 let api = self.api();
                 self.spawn(ctx, move || Msg::StartupDone(api.set_startup(v)));
             }
-            Action::SaveBackupDir(dir) => {
-                let dir = dir.trim().to_string();
-                if dir.is_empty() {
-                    ctx.toast(Some(Icon::Warning), "Enter a folder path before saving.");
-                    return;
-                }
-                let api = self.api();
-                let patch = serde_json::json!({ "backup_directory": dir });
-                self.spawn(ctx, move || Msg::ConfigDone {
-                    result: api.save_config(&patch),
-                    note: Some("Backup folder saved."),
-                    reload_backups: true,
-                });
-            }
-            Action::ClearSearch => self.games_query.clear(),
         }
     }
-
-    // ----- modal dialogs ----------------------------------------------------
 
     fn modals(&mut self, ctx: &mut Context) {
         let mut start: Option<RestoreRequest> = None;
@@ -545,29 +799,37 @@ impl SagerGlass {
             let req = dialog.req.clone();
             let mut confirm = false;
             let mut cancel = false;
-            modal(ctx, Id::new("sager-restore-confirm"), &mut open, 430.0, |ui| {
-                ui.spacing = 10.0;
-                ui.subheading("Restore this backup?");
-                let sc = ui.surface.secondary_color();
-                let body = format!(
-                    "The current save files for {} will be replaced with the backup from {}. Sager keeps a safety copy of the current saves first, so you can go back.",
+            modal(
+                ctx,
+                Id::new("sager-restore-confirm"),
+                &mut open,
+                350.0,
+                |ui| {
+                    ui.spacing = 10.0;
+                    ui.subheading("Restore this backup?");
+                    let sc = ui.surface.secondary_color();
+                    let body = format!(
+                    "Current saves for {} will be replaced with {}. A safety copy is saved first.",
                     req.game, req.when
                 );
-                ui.styled_text(&body, TextStyle::new(ui.ctx.theme.body_size - 1.0).wrap(ui.available_width()), sc);
-                let detail = format!("Restores to {}\n{}", req.target, req.size);
-                ui.styled_text(&detail, TextStyle::new(12.0).wrap(ui.available_width()), sc);
-                ui.space(6.0);
-                let gap = 10.0;
-                let bw = (ui.available_width() - gap) * 0.5;
-                ui.horizontal(|ui| {
-                    if ui.add(Button::new("Cancel").width(bw)).clicked {
-                        cancel = true;
-                    }
-                    if ui.add(Button::new("Restore backup").prominent().width(bw)).clicked {
-                        confirm = true;
-                    }
-                });
-            });
+                    ui.styled_text(&body, TextStyle::new(12.5).wrap(ui.available_width()), sc);
+                    ui.styled_text(
+                        &format!("{}\n{}", req.target, req.size),
+                        TextStyle::new(11.0).wrap(ui.available_width()),
+                        sc,
+                    );
+                    ui.space(4.0);
+                    let bw = (ui.available_width() - 8.0) * 0.5;
+                    ui.horizontal(|ui| {
+                        if ui.add(Button::new("Cancel").width(bw)).clicked {
+                            cancel = true;
+                        }
+                        if pages::white_button(ui, "Restore", None, Some(bw)) {
+                            confirm = true;
+                        }
+                    });
+                },
+            );
             if confirm && !dialog.fired {
                 dialog.fired = true;
                 open = false;
@@ -579,12 +841,10 @@ impl SagerGlass {
             dialog.open = open;
         }
         if let Some(req) = start {
-            if self.busy.is_some() {
-                ctx.toast(Some(Icon::Info), "A backup or restore is already running. Try again when it finishes.");
-            } else {
+            if self.busy.is_none() {
                 self.busy = Some(Busy::Restore(req.game.clone()));
                 let api = self.api();
-                let zip = req.zip_path.clone();
+                let zip = req.zip_path;
                 self.spawn(ctx, move || Msg::RestoreDone(api.restore(&zip)));
             }
         }
@@ -593,74 +853,17 @@ impl SagerGlass {
             let mut open = alert.open;
             let title = alert.title.clone();
             let message = alert.message.clone();
-            rust_glass::widgets::dialog::alert(ctx, Id::new("sager-result"), &mut open, &title, &message, &["OK"]);
+            rust_glass::widgets::dialog::alert(
+                ctx,
+                Id::new("sager-result"),
+                &mut open,
+                &title,
+                &message,
+                &["OK"],
+            );
             alert.open = open;
         }
     }
-
-    // ----- sidebar ----------------------------------------------------------
-
-    fn sidebar(&mut self, ctx: &mut Context, rect: Rect) -> Option<Action> {
-        let mut index = self.page as usize;
-        let mut action = None;
-        let status = self.status.ready().cloned();
-        let failed = matches!(self.status, Load::Failed(_));
-        let version = status
-            .as_ref()
-            .map(|s| s.version.clone())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-
-        Panel::new("sidebar", rect).corner(26.0).padding(12.0).show(ctx, |ui| {
-            ui.padded(vec2(8.0, 2.0), |ui| {
-                ui.spacing = 2.0;
-                ui.subheading("Sager");
-                ui.caption(&format!("Version {version}"));
-            });
-            ui.space(6.0);
-            ui.bottom(|ui| {
-                ui.spacing = 8.0;
-                ui.separator();
-                ui.padded(vec2(8.0, 0.0), |ui| {
-                    ui.spacing = 3.0;
-                    ui.caption("Google Drive");
-                    match &status {
-                        Some(st) => {
-                            if st.google_drive_running {
-                                ui.add(rows::Tag::new(Icon::Check, rows::ok_text(), "Running"));
-                            } else if st.google_drive_installed {
-                                ui.add(rows::Tag::new(Icon::Warning, rows::warn_text(), "Not running"));
-                            } else {
-                                let c = ui.surface.secondary_color();
-                                ui.add(rows::Tag::new(Icon::Info, c, "Not installed"));
-                            }
-                        }
-                        None => {
-                            if failed {
-                                ui.add(rows::Tag::new(Icon::Warning, rows::warn_text(), "Unavailable"));
-                            } else {
-                                let c = ui.surface.secondary_color();
-                                ui.add(rows::Tag::new(Icon::Clock, c, "Checking…"));
-                            }
-                        }
-                    }
-                });
-                if ui.add(Button::new("Open backups folder").icon(Icon::Folder).width(ui.available_width())).clicked {
-                    action = Some(Action::OpenFolder);
-                }
-            });
-            ScrollArea::new().id("nav").fade(0.0, 16.0).show(ui, |ui| {
-                nav_list(ui, &mut index, &NAV);
-            });
-        });
-
-        if index != self.page as usize {
-            self.navigate(PAGES[index.min(PAGES.len() - 1)], ctx);
-        }
-        action
-    }
-
-    // ----- loading without a window, for tests and screenshots --------------
 
     fn preload_blocking(&mut self) {
         self.started = true;
@@ -671,7 +874,7 @@ impl SagerGlass {
         if let Ok(g) = api.games() {
             self.games = Load::Ready(g);
         }
-        if let Ok(b) = api.backups() {
+        if let Ok(b) = api.backups(self.selected_source.as_deref()) {
             if let Some(name) = latest_group(&b) {
                 self.expanded.insert(name);
             }
@@ -683,11 +886,10 @@ impl SagerGlass {
     }
 }
 
-/// Name of the game group holding the newest backup.
 fn latest_group(groups: &[(String, Vec<Backup>)]) -> Option<String> {
     groups
         .iter()
-        .max_by_key(|(_, list)| list.iter().map(|b| b.timestamp()).max().unwrap_or(0))
+        .max_by_key(|(_, list)| list.iter().map(Backup::timestamp).max().unwrap_or(0))
         .map(|(name, _)| name.clone())
 }
 
@@ -695,10 +897,40 @@ impl App for SagerGlass {
     fn setup(&mut self, ctx: &mut Context) {
         ctx.theme.dark = true;
         ctx.theme.accent = ACCENT;
+        ctx.theme.glass_tint = 0.28;
+        ctx.theme.body_size = 13.5;
     }
 
-    fn images_lost(&mut self, _ctx: &mut Context) {
+    fn window_created(&mut self, window: &rust_glass::winit::window::Window) {
+        // Place the compact popup cleanly above the bottom-right system tray.
+        if let Some(monitor) = window
+            .current_monitor()
+            .or_else(|| window.primary_monitor())
+        {
+            let scale = monitor.scale_factor();
+            let mpos = monitor.position();
+            let msize = monitor.size();
+            let wsize = window.outer_size();
+            let margin_px = (18.0 * scale) as i32;
+            let taskbar_px = (54.0 * scale) as i32;
+            let x = mpos.x + (msize.width as i32 - wsize.width as i32 - margin_px).max(0);
+            let y = mpos.y + (msize.height as i32 - wsize.height as i32 - taskbar_px).max(0);
+            window.set_outer_position(rust_glass::winit::dpi::PhysicalPosition::new(x, y));
+        }
+    }
+
+    fn images_lost(&mut self, ctx: &mut Context) {
         self.backdrop.images_lost();
+        self.photos.clear();
+        let cached: Vec<(String, u32, u32, Vec<u8>)> = self
+            .photo_bytes
+            .values()
+            .map(|d| (d.key.clone(), d.width, d.height, d.rgba.clone()))
+            .collect();
+        for (key, w, h, rgba) in cached {
+            let id = ctx.add_image(w, h, rgba);
+            self.photos.insert(key, Some(id));
+        }
     }
 
     fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
@@ -712,52 +944,55 @@ impl App for SagerGlass {
         }
 
         let screen = ctx.screen;
-        let margin = 14.0;
-        let sidebar_w = 232.0;
-        let sidebar = Rect { min: vec2(margin, margin), max: vec2(margin + sidebar_w, screen.max.y - margin) };
-        let area = Rect { min: vec2(sidebar.max.x + margin, 0.0), max: screen.max };
-
-        let mut actions = Vec::new();
-        if let Some(a) = self.sidebar(ctx, sidebar) {
-            actions.push(a);
-        }
-
-        // A new page slides up a little and fades in.
         if self.shown != Some(self.page) {
             self.shown = Some(self.page);
             self.appear = Spring::new(0.0);
         }
-        let tuning = ctx.tuning(Tuning::new(0.42, 1.0));
+        let tuning = ctx.tuning(Tuning::new(0.38, 1.0));
         if self.appear.step(1.0, tuning, ctx.dt) {
             ctx.request_repaint();
         }
         let appear = self.appear.value;
-        let rect = Rect { min: area.min + vec2(14.0, 0.0), max: area.max - vec2(10.0, 0.0) }
-            .translate(vec2(0.0, 12.0 * (1.0 - appear)));
+        let rect = Rect {
+            min: vec2(16.0, 0.0),
+            max: vec2(screen.max.x - 16.0, screen.max.y),
+        }
+        .translate(vec2(0.0, 10.0 * (1.0 - appear)));
+
+        let mut actions = Vec::new();
         let page = self.page;
         region(ctx, ("page", page as usize), rect, |ui| {
             ui.opacity = appear;
-            ScrollArea::new().fade(36.0, 36.0).insets(34.0, 40.0).show(ui, |ui| {
-                ui.max_rect.max.x -= 18.0;
-                ui.spacing = 14.0;
-                match page {
-                    Page::Overview => pages::overview(self, ui, &mut actions),
-                    Page::Games => pages::games(self, ui, &mut actions),
-                    Page::Backups => pages::backups(self, ui, &mut actions),
-                    Page::Achievements => pages::achievements(self, ui, &mut actions),
-                    Page::Settings => pages::settings(self, ui, &mut actions),
-                }
-            });
+            // Leave comfortable room below for the floating glass TabBar.
+            ScrollArea::new()
+                .fade(20.0, 28.0)
+                .insets(18.0, 92.0)
+                .show(ui, |ui| {
+                    ui.spacing = 12.0;
+                    match page {
+                        Page::Home => pages::home(self, ui, &mut actions),
+                        Page::Backups => pages::backups(self, ui, &mut actions),
+                        Page::Achievements => pages::achievements(self, ui, &mut actions),
+                        Page::Subtitles => pages::subtitles(self, ui, &mut actions),
+                        Page::Settings => pages::settings(self, ui, &mut actions),
+                    }
+                });
         });
+
+        // Floating monochrome liquid-glass bottom TabBar.
+        let mut tab_idx = self.page as usize;
+        let bar_center = vec2(screen.center().x, screen.max.y - 42.0);
+        TabBar::new(&mut tab_idx, &TABS).show_at(ctx, Id::new("sager-tabs"), bar_center);
+        if tab_idx != self.page as usize {
+            self.navigate(PAGES[tab_idx.min(PAGES.len() - 1)], ctx);
+        }
 
         for action in actions {
             self.apply(action, ctx);
         }
         self.modals(ctx);
 
-        // Keep working while requests are out; otherwise look again every
-        // ten seconds and refresh the page's data once it is a minute old.
-        if self.pending > 0 || self.busy.is_some() {
+        if self.pending > 0 || self.busy.is_some() || !self.photo_inflight.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(120));
         } else {
             if self.last_tick == 0.0 {
@@ -772,26 +1007,31 @@ impl App for SagerGlass {
     }
 }
 
-/// Opens the window and keeps it running until it is closed.
 pub fn run_app() {
-    let backend = Backend::start();
+    if crate::tray::focus_glass_window() {
+        return;
+    }
+    // If the tray app sits beside us and isn't running yet, start it silently
+    // so Sager always lives in the Windows toolbar tray.
+    let backend = Backend::start_with_tray();
     let app = SagerGlass::new(backend);
     let options = Options {
         title: "Sager".into(),
-        size: (1180.0, 780.0),
-        min_size: Some((940.0, 600.0)),
+        size: (440.0, 680.0),
+        min_size: Some((390.0, 560.0)),
         icon: Some(backdrop::window_icon()),
+        title_bar_follows_theme: true,
+        title_bar_colors: Some([Color::hex(0xF2F2F4), Color::hex(0x0A0A0B)]),
         ..Default::default()
     };
     if let Err(e) = rust_glass::run(options, app) {
-        // A windowed build has no console to print to; leave the reason
-        // beside the app's other files.
-        let _ = std::fs::write(crate::config::get_config_dir().join("sager_glass_error.txt"), e);
+        let _ = std::fs::write(
+            crate::config::get_config_dir().join("sager_glass_error.txt"),
+            e,
+        );
     }
 }
 
-/// Renders every page, and a couple of states, to PNG files in `dir` without
-/// opening a window. Used to review the layout.
 pub fn capture(dir: &str) -> Result<(), String> {
     use rust_glass::headless::Headless;
     std::fs::create_dir_all(dir).map_err(|e| format!("Can't create {dir}: {e}"))?;
@@ -800,64 +1040,31 @@ pub fn capture(dir: &str) -> Result<(), String> {
     let mut app = SagerGlass::new(backend);
     app.preload_blocking();
 
-    // (page, file name, width, height, pixels per point)
-    let shots: [(Page, &str, u32, u32, f32); 6] = [
-        (Page::Overview, "1-overview", 1180, 780, 1.5),
-        (Page::Games, "2-game-saves", 1180, 780, 1.5),
-        (Page::Backups, "3-cloud-backups", 1180, 780, 1.5),
-        (Page::Achievements, "4-achievements", 1180, 780, 1.5),
-        (Page::Settings, "5-settings", 1180, 780, 1.5),
-        (Page::Overview, "6-overview-small", 940, 600, 1.0),
+    let shots: [(Page, &str, u32, u32, f32); 5] = [
+        (Page::Home, "1-home", 440, 680, 1.5),
+        (Page::Backups, "2-backups", 440, 680, 1.5),
+        (Page::Achievements, "3-trophies", 440, 680, 1.5),
+        (Page::Subtitles, "4-dual-subtitles", 440, 680, 1.5),
+        (Page::Settings, "5-settings", 440, 680, 1.5),
     ];
     for (page, name, w, h, ppp) in shots {
         app.page = page;
         app.shown = None;
         app.appear = Spring::new(0.0);
-        let mut host = Headless::new((w as f32 * ppp).round() as u32, (h as f32 * ppp).round() as u32, ppp)?;
+        let mut host = Headless::new(
+            (w as f32 * ppp).round() as u32,
+            (h as f32 * ppp).round() as u32,
+            ppp,
+        )?;
         app.setup(&mut host.ctx);
-        // Each headless host has a context of its own, so the scene has to be
-        // handed to its GPU again.
         app.images_lost(&mut host.ctx);
         host.settle(&mut app, 2.5);
         save_png(&format!("{dir}/{name}.png"), &host)?;
         println!("wrote {dir}/{name}.png");
     }
-
-    // The restore confirmation: first backup of the open group.
-    if let Some((game, list)) = app.backups.ready().and_then(|groups| groups.iter().find(|(_, l)| !l.is_empty())) {
-        if let Some(b) = list.first() {
-            let m = b.manifest.as_ref();
-            let when = m
-                .map(|m| fmt::stored_moment(&m.backup_date_str))
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| fmt::moment(b.timestamp()));
-            let target = m.map(|m| m.original_path.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "the original save folder".to_string());
-            let detail = match m {
-                Some(m) => format!("{} files · {}", m.total_files, fmt::bytes(m.total_bytes)),
-                None => fmt::bytes(b.size_bytes),
-            };
-            app.restore_dialog = Some(RestoreDialog {
-                req: RestoreRequest { game: game.clone(), zip_path: b.full_path.clone(), target, when, size: detail },
-                open: true,
-                fired: true,
-            });
-            app.page = Page::Backups;
-            app.shown = None;
-            app.appear = Spring::new(0.0);
-            let mut host = Headless::new(1770, 1170, 1.5)?;
-            app.setup(&mut host.ctx);
-            app.images_lost(&mut host.ctx);
-            host.settle(&mut app, 2.5);
-            save_png(&format!("{dir}/7-restore-confirm.png"), &host)?;
-            println!("wrote {dir}/7-restore-confirm.png");
-            app.restore_dialog = None;
-        }
-    }
     Ok(())
 }
 
-/// Writes the app mark as a Windows `.ico` with every size Explorer, the task
-/// bar and Start menu ask for. The installer uses it for the Sager shortcut.
 pub fn save_icon(path: &str) -> Result<(), String> {
     const SIZES: [u32; 6] = [16, 24, 32, 48, 64, 256];
     let mut images = Vec::new();
@@ -869,24 +1076,26 @@ pub fn save_icon(path: &str) -> Result<(), String> {
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
             let mut writer = encoder.write_header().map_err(|e| format!("{path}: {e}"))?;
-            writer.write_image_data(&pixels).map_err(|e| format!("{path}: {e}"))?;
+            writer
+                .write_image_data(&pixels)
+                .map_err(|e| format!("{path}: {e}"))?;
             writer.finish().map_err(|e| format!("{path}: {e}"))?;
         }
         images.push(png);
     }
 
     let mut ico = Vec::new();
-    ico.extend_from_slice(&0u16.to_le_bytes()); // reserved
-    ico.extend_from_slice(&1u16.to_le_bytes()); // type: icon
+    ico.extend_from_slice(&0u16.to_le_bytes());
+    ico.extend_from_slice(&1u16.to_le_bytes());
     ico.extend_from_slice(&(SIZES.len() as u16).to_le_bytes());
     let mut offset = 6 + 16 * SIZES.len() as u32;
     for (size, data) in SIZES.iter().zip(&images) {
         ico.push(if *size >= 256 { 0 } else { *size as u8 });
         ico.push(if *size >= 256 { 0 } else { *size as u8 });
-        ico.push(0); // palette
-        ico.push(0); // reserved
-        ico.extend_from_slice(&1u16.to_le_bytes()); // color planes
-        ico.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
+        ico.push(0);
+        ico.push(0);
+        ico.extend_from_slice(&1u16.to_le_bytes());
+        ico.extend_from_slice(&32u16.to_le_bytes());
         ico.extend_from_slice(&(data.len() as u32).to_le_bytes());
         ico.extend_from_slice(&offset.to_le_bytes());
         offset += data.len() as u32;
@@ -895,7 +1104,10 @@ pub fn save_icon(path: &str) -> Result<(), String> {
         ico.extend_from_slice(data);
     }
 
-    if let Some(parent) = std::path::Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
+    if let Some(parent) = std::path::Path::new(path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
         std::fs::create_dir_all(parent).map_err(|e| format!("{path}: {e}"))?;
     }
     std::fs::write(path, ico).map_err(|e| format!("{path}: {e}"))?;
@@ -907,13 +1119,18 @@ fn save_png(path: &str, host: &rust_glass::headless::Headless) -> Result<(), Str
     let width = (host.ctx.screen.width() * host.ctx.pixels_per_point).round() as u32;
     let height = (host.ctx.screen.height() * host.ctx.pixels_per_point).round() as u32;
     if pixels.len() != (width * height * 4) as usize {
-        return Err(format!("{path}: unexpected frame size {} for {width}x{height}", pixels.len()));
+        return Err(format!(
+            "{path}: unexpected frame size {} for {width}x{height}",
+            pixels.len()
+        ));
     }
     let file = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-    writer.write_image_data(&pixels).map_err(|e| e.to_string())?;
+    writer
+        .write_image_data(&pixels)
+        .map_err(|e| e.to_string())?;
     Ok(())
 }

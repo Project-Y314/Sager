@@ -1,6 +1,6 @@
 [package]
 name = "sager"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2021"
 authors = ["Sager Team"]
 description = "Sager - Windows System Tray Game Companion for Steam Achievements & Ludusavi-style Save Backups"
@@ -13,6 +13,7 @@ zip = { version = "2.2", default-features = false, features = ["deflate"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 walkdir = "2.5"
 open = "5.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",
@@ -20,15 +21,17 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_LibraryLoader",
     "Win32_Media_Audio",
     "Win32_System_Threading",
-    "Win32_Graphics_Gdi"
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_WindowsProgramming"
 ] }
 rust-glass = { version = "0.5.1", optional = true }
 png = { version = "0.17", optional = true }
 
 [features]
-default = []
-# Native Liquid Glass window (`sager-glass.exe`). Off by default so the
-# classic tray build needs nothing beyond the dependencies above.
+# The native black-and-white Liquid Glass popup is the main application now.
+default = ["glass"]
+# Can be disabled for the small tray-only build (`--no-default-features`).
 glass = ["dep:rust-glass", "dep:png"]
 
 [[bin]]

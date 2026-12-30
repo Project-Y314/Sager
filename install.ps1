@@ -25,8 +25,7 @@ Remove the installed files, the Start menu entry and the Win+R registration.
 Settings in %APPDATA%\Sager and your backups are kept.
 
 .EXAMPLE
-cargo build --release --bin sager
-cargo build --release --features glass --bin sager-glass
+cargo build --release
 .\install.ps1
 #>
 [CmdletBinding()]
@@ -73,7 +72,7 @@ $trayExe = Join-Path $SourceDir 'sager.exe'
 $glassExe = Join-Path $SourceDir 'sager-glass.exe'
 foreach ($exe in @($trayExe, $glassExe)) {
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-        throw "Missing $exe. Build both first:`n  cargo build --release --bin sager`n  cargo build --release --features glass --bin sager-glass`nThen run .\install.ps1 again."
+        throw "Missing $exe. Build both first:`n  cargo build --release`nThen run .\install.ps1 again."
     }
 }
 

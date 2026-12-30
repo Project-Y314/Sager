@@ -18,8 +18,12 @@ pub struct SaveRestore;
 
 impl SaveRestore {
     pub fn list_backups_for_game(game_name: &str, config: &SagerConfig) -> Vec<BackupInfo> {
+        Self::list_backups_for_game_in(game_name, &config.backup_directory)
+    }
+
+    pub fn list_backups_for_game_in(game_name: &str, destination: &Path) -> Vec<BackupInfo> {
         let clean_name = SaveArchiver::sanitize_filename(game_name);
-        let game_backup_dir = config.backup_directory.join(&clean_name);
+        let game_backup_dir = destination.join(&clean_name);
 
         if !game_backup_dir.exists() || !game_backup_dir.is_dir() {
             return Vec::new();
@@ -31,7 +35,11 @@ impl SaveRestore {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_file() && path.extension().map_or(false, |e| e == "zip") {
-                    let file_name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    let file_name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
                     let size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     let manifest = Self::read_manifest_from_zip(&path);
 
@@ -55,17 +63,28 @@ impl SaveRestore {
     }
 
     pub fn list_all_backups(config: &SagerConfig) -> Vec<(String, Vec<BackupInfo>)> {
+        Self::list_all_backups_in(&config.backup_directory)
+    }
+
+    pub fn list_all_backups_in(destination: &Path) -> Vec<(String, Vec<BackupInfo>)> {
         let mut results = Vec::new();
-        if !config.backup_directory.exists() {
+        if !destination.exists() {
             return results;
         }
 
-        if let Ok(entries) = fs::read_dir(&config.backup_directory) {
+        if let Ok(entries) = fs::read_dir(destination) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
-                    let game_name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                    let backups = Self::list_backups_for_game(&game_name, config);
+                    let game_name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    if game_name.eq_ignore_ascii_case("achievements") {
+                        continue;
+                    }
+                    let backups = Self::list_backups_for_game_in(&game_name, destination);
                     if !backups.is_empty() {
                         results.push((game_name, backups));
                     }
@@ -105,7 +124,10 @@ impl SaveRestore {
         config: &SagerConfig,
     ) -> Result<RestoreResult, String> {
         if !zip_path.exists() {
-            return Err(format!("Backup archive does not exist: {}", zip_path.display()));
+            return Err(format!(
+                "Backup archive does not exist: {}",
+                zip_path.display()
+            ));
         }
 
         let manifest = Self::read_manifest_from_zip(zip_path)
@@ -120,7 +142,10 @@ impl SaveRestore {
         // Safety backup of existing current save if it exists
         let mut safety_backup_path = None;
         if target_path.exists() {
-            let safety_name = format!("{}_safety_before_restore", SaveArchiver::sanitize_filename(&manifest.game_name));
+            let safety_name = format!(
+                "{}_safety_before_restore",
+                SaveArchiver::sanitize_filename(&manifest.game_name)
+            );
             if let Ok(safety) = SaveArchiver::backup_game(&safety_name, &target_path, config) {
                 safety_backup_path = Some(safety.full_path);
             }
@@ -129,17 +154,18 @@ impl SaveRestore {
         fs::create_dir_all(&target_path)
             .map_err(|e| format!("Failed to create restore target directory: {}", e))?;
 
-        let file = File::open(zip_path)
-            .map_err(|e| format!("Failed to open backup archive: {}", e))?;
-        let mut archive = ZipArchive::new(file)
-            .map_err(|e| format!("Failed to read zip archive: {}", e))?;
+        let file =
+            File::open(zip_path).map_err(|e| format!("Failed to open backup archive: {}", e))?;
+        let mut archive =
+            ZipArchive::new(file).map_err(|e| format!("Failed to read zip archive: {}", e))?;
 
         let mut restored_files = 0;
 
         for i in 0..archive.len() {
-            let mut file = archive.by_index(i)
+            let mut file = archive
+                .by_index(i)
                 .map_err(|e| format!("Failed to read zip entry #{}: {}", i, e))?;
-            
+
             let file_name = file.name().to_string();
             // Skip the metadata manifest
             if file_name == "sager_manifest.json" {

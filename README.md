@@ -3,8 +3,8 @@
 </p>
 <h1 align="center">Sager</h1>
 <p align="center">
-  Achievements pop up like in Steam. Your game saves back up to Google Drive by themselves.<br>
-  One tiny app, no account, no login, no telemetry.
+  A tiny black-and-white Liquid Glass game companion for Windows.<br>
+  Steam achievement photos in-game, and save backups to the clouds and drives you choose.
 </p>
 <p align="center">
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Pure%20Rust-orange.svg" alt="Rust"></a>
@@ -14,62 +14,91 @@
 
 ---
 
-## Download & use (1 minute)
+## Download & use
 
-1. Grab **[sager.exe](https://github.com/Project-Y314/Sager/releases/latest)** (`sager.exe` from the latest release — ~1.5 MB, also available as a zip).
-2. Double-click it. It lives silently in your system tray — that's it, you're installed.
+1. Grab **[sager.exe](https://github.com/Project-Y314/Sager/releases/latest)** from the latest release.
+2. Double-click it. Sager runs quietly in the Windows system tray.
+3. Click the tray icon to open the compact **Sager** glass popup. Clicking it again brings the same popup forward instead of opening duplicates.
 
-Ready-to-go binaries for every release are published on the [Releases tab](https://github.com/Project-Y314/Sager/releases).
+Ready-to-go binaries are published on the [Releases tab](https://github.com/Project-Y314/Sager/releases).
 
-> Prefer to build it yourself?
-> ```powershell
-> git clone https://github.com/Project-Y314/Sager.git
-> cd Sager
-> cargo build --release
-> # -> target\release\sager.exe
-> ```
-
-### Liquid Glass window
-
-Sager also comes with a native Liquid Glass window, built with [rust-glass](https://github.com/MasterKPG/rust-glass). It is a front end for the same engine as the tray app: Overview, Game saves, Cloud backups, Achievements and restores, and Settings, in one dark glass window with no browser and no external assets.
+### Build and install from source
 
 ```powershell
-cargo build --release --bin sager
-cargo build --release --features glass --bin sager-glass
+git clone https://github.com/Project-Y314/Sager.git
+cd Sager
+cargo build --release
 .\install.ps1
 ```
 
-`install.ps1` copies both apps to `%LOCALAPPDATA%\Programs\Sager` (no admin rights needed) and adds a Start menu entry named **Sager**, plus a Desktop shortcut so Windows Search finds it even when the Start menu folder is not indexed. After that, type `Sager` in the Windows search bar and press Enter. It also registers `sager` for Win+R. `.\install.ps1 -Uninstall` removes the app; your settings and backups stay.
+The default build creates both `sager.exe` (tray engine) and `sager-glass.exe` (the main UI). `install.ps1` copies them to `%LOCALAPPDATA%\Programs\Sager`, adds Start menu and Desktop shortcuts, and registers `sager` for Win+R. No administrator rights are required. `.\install.ps1 -Uninstall` removes the app but keeps settings and backups.
 
-When `sager-glass.exe` sits next to `sager.exe`, the tray menu's *Open Sager* opens the window instead of the browser dashboard. Without the `glass` feature, the default build stays a single tiny `sager.exe` and the dashboard at `http://127.0.0.1:3939` works as before.
+For a small tray-only build without the native UI:
 
-## What it does
+```powershell
+cargo build --release --no-default-features --bin sager
+```
 
-- **Achievement notifications** — Watches Goldberg / Steam emulator save folders and shows a Steam-style in-game toast with the authentic unlock chime the moment you unlock something.
-- **Automatic save backups** — Finds save folders for 23+ games (and Documents / My Games / Saved Games / emulator paths), zips up anything that changed, and syncs it into your Google Drive folder.
-- **1-click restore** — Moved to a new PC or lost a save? Open the dashboard, click *Restore*, done. A safety copy of your current save is made first, automatically.
-- **That's it.** No test suites, no diagnostics dashboards, no vaults — just the two things this app is for.
+## The glass popup
+
+The main interface uses [rust-glass](https://github.com/MasterKPG/rust-glass), with a minimal monochrome layout inspired by compact VPN apps:
+
+- **Home** — one clear backup button, current status, saving sources, game and achievement counts.
+- **Backups** — enable or disable sources, back up saves and achievements, restore archives, and add folders.
+- **Trophies** — unlock history with the real achievement artwork supplied by Steam.
+- **Dual Subtitles** — an **In Progress** section, explicitly marked **not started**. It does not run anything in the background.
+- **Settings** — automatic backups, in-game popups, unlock sound, and Start with Windows.
+
+The browser fallback remains available at `http://127.0.0.1:3939` when the glass UI is not installed.
+
+## Choose where your data goes
+
+Sager can detect and use multiple destinations at the same time:
+
+- **Microsoft OneDrive**
+- **Google Drive**
+- **USB/removable drives**
+- **This PC**
+- **Any custom folder**, selected with the folder picker or entered as a path
+
+Each source has its own on/off switch and a separate **Trophies** option. *Back up all* copies changed game saves to every enabled source. *Save* on a source targets only that source. Achievement history is stored as `achievements\sager_achievements.json`, together with cached Steam artwork, and can be restored from the Backups page. Your destinations remain ordinary folders that you can move, sync, or carry yourself.
+
+Backups are incremental: unchanged saves are skipped, and only the ten newest archives per game are kept in each destination. Restoring a save creates a safety copy first.
+
+## Steam achievement photos, mid-game
+
+Sager watches Goldberg, Project Lightning, and configured achievement files. On a new unlock it shows a topmost, focus-safe popup over the running game with:
+
+- the achievement's real **Steam photo**;
+- title and game name;
+- a second subtitle line for the description;
+- the optional Steam unlock chime.
+
+Artwork is resolved from the public Steam community achievement data and Steam's official CDN, then cached under `%APPDATA%\Sager\achievement_icons`. No Steam API key or login is needed. If artwork is unavailable, a monochrome achievement symbol is used instead. Use **Trophies → Preview** or **Settings → Test popup** to verify the overlay.
 
 ## Everyday use
 
 | What | How |
 |---|---|
-| Open Sager | Type `Sager` in the Windows search bar, or click the tray icon (or right-click → *Open Sager*) |
-| Back up everything | *Back up all games* button, or right-click tray → *Back up all games now* |
-| Restore a save | Dashboard → *Cloud backups* → *Restore* |
-| Turn achievements sound off / change backup frequency | Dashboard → *Settings* |
-| Start it with Windows | Dashboard → *Settings* → *Start with Windows* |
-| Quit | Right-click tray → *Exit* |
-
-The browser dashboard still lives at `http://127.0.0.1:3939` — one page: backups, restores, achievements, four settings.
+| Open Sager | Click the tray icon, search **Sager** in Windows, or use the Desktop shortcut |
+| Back up everywhere | Home → **Back up now**, or right-click tray → **Back up all games now** |
+| Back up to one source | Backups → **Save** beside that source |
+| Add OneDrive, USB, or another folder | Backups → **Browse folder…** / **Scan drives**, or paste a path |
+| Restore a save | Backups → choose a source → expand the game → **Restore** |
+| Restore achievement history | Backups → **Achievement backup found** → **Restore** |
+| Test an in-game achievement popup | Trophies or Settings → **Preview** |
+| Quit the tray engine | Right-click tray → **Exit** |
 
 ## Where things live
 
 | Thing | Location |
 |---|---|
-| Backup archives | `G:\My Drive\SagerBackups` (auto-detected Google Drive folder, falls back to `%USERPROFILE%\SagerBackups`) |
-| Settings & achievement history | `%APPDATA%\Sager\` |
-| Dashboard console logs (debug) | `sager.exe --console`, launched from a terminal |
+| Save archives | `<chosen destination>\<game name>\` |
+| Achievement backup | `<chosen destination>\achievements\` |
+| Settings & unlock history | `%APPDATA%\Sager\` |
+| Cached Steam artwork | `%APPDATA%\Sager\achievement_icons\` |
+| Cached public Steam metadata | `%APPDATA%\Sager\steam_cache\` |
+| Debug logs | Run `sager.exe --console` from a terminal |
 
 ## Android companion (optional)
 
@@ -77,4 +106,4 @@ A minimal offline trophy vault: [`source project`](android/) + APK on the Releas
 
 ---
 
-Sager is free and open source ([MIT](LICENSE)). If it's useful to you, consider [sponsoring](https://github.com/sponsors/ybreakless) — but it costs nothing to use.
+Sager is free and open source ([MIT](LICENSE)). No account, login, or telemetry.

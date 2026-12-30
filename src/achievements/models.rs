@@ -11,6 +11,8 @@ pub struct Achievement {
     pub unlock_time: Option<i64>,
     pub icon_path: Option<String>,
     #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
     pub launcher: Option<String>,
     #[serde(default)]
     pub hidden: bool,
@@ -22,6 +24,10 @@ pub struct AchievementNotification {
     pub title: String,
     pub description: String,
     pub unlock_time: i64,
+    #[serde(default)]
+    pub icon_path: Option<String>,
+    #[serde(default)]
+    pub icon_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

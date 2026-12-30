@@ -21,7 +21,6 @@ impl SaveScanner {
     pub fn scan_all(config: &SagerConfig) -> Vec<DiscoveredGame> {
         let mut results = Vec::new();
 
-        
         if let Ok(userprofile) = env::var("USERPROFILE") {
             let saved_games_dir = PathBuf::from("Saved Games");
             Self::scan_folder(&saved_games_dir, "Saved Games", &mut results);
@@ -130,7 +129,8 @@ impl SaveScanner {
                     let (size, count, mtime) = calculate_dir_stats(&uplay_saves);
                     if count > 0 {
                         results.push(DiscoveredGame {
-                            name: "Assassin's Creed IV: Black Flag (Ubisoft Launcher saves)".to_string(),
+                            name: "Assassin's Creed IV: Black Flag (Ubisoft Launcher saves)"
+                                .to_string(),
                             source_path: uplay_saves,
                             save_category: "Ubisoft".to_string(),
                             total_size_bytes: size,
@@ -297,7 +297,10 @@ impl SaveScanner {
             });
         }
 
-        let inv = local_dir.join("TheInvincible").join("Saved").join("SaveGames");
+        let inv = local_dir
+            .join("TheInvincible")
+            .join("Saved")
+            .join("SaveGames");
         if inv.exists() {
             let (size, count, mtime) = calculate_dir_stats(&inv);
             results.push(DiscoveredGame {

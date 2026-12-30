@@ -69,13 +69,16 @@ pub fn run() {
         if enabled {
             thread::sleep(Duration::from_secs(interval_mins.max(5) * 60));
             let cfg = backup_config.lock().unwrap().clone();
-            let results = SaveArchiver::backup_all(&cfg);
-            let successes = results.iter().filter(|r| r.is_ok()).count();
+            let results = SaveArchiver::backup_all_destinations(&cfg);
+            let successes = results
+                .iter()
+                .flat_map(|(_, saves, _)| saves.iter())
+                .filter(|r| r.is_ok())
+                .count();
             println!(
-                "Auto-backup: {} of {} games saved to {}",
+                "Auto-backup: {} successful game saves across {} destinations",
                 successes,
-                results.len(),
-                cfg.backup_directory.display()
+                results.len()
             );
         } else {
             thread::sleep(Duration::from_secs(60));
@@ -100,7 +103,10 @@ pub fn run() {
             println!("Sager closed.");
         }
         Err(e) => {
-            eprintln!("Tray unavailable: {}. Dashboard stays open on http://127.0.0.1:{}", e, port);
+            eprintln!(
+                "Tray unavailable: {}. Dashboard stays open on http://127.0.0.1:{}",
+                e, port
+            );
             // Keep the backend alive so the dashboard still works
             loop {
                 thread::sleep(Duration::from_secs(3600));
@@ -123,7 +129,10 @@ pub fn set_windows_startup(enable: bool) -> Result<(bool, String), String> {
         .unwrap_or("")
         .to_lowercase();
     if !exe_name.starts_with("sager") {
-        return Err(format!("{} is not Sager itself; start with Windows not configured", exe_path.display()));
+        return Err(format!(
+            "{} is not Sager itself; start with Windows not configured",
+            exe_path.display()
+        ));
     }
 
     // The glass window is only a front end. When the tray app sits beside it,
@@ -149,11 +158,17 @@ pub fn set_windows_startup(enable: bool) -> Result<(bool, String), String> {
 
     if enable {
         create_shortcut(&exe_path, &lnk)?;
-        Ok((true, "Sager will start with Windows (silent, in the tray)".to_string()))
+        Ok((
+            true,
+            "Sager will start with Windows (silent, in the tray)".to_string(),
+        ))
     } else {
         std::fs::remove_file(&lnk)
             .map_err(|e| format!("Could not remove startup shortcut: {}", e))?;
-        Ok((false, "Sager will not start with Windows anymore".to_string()))
+        Ok((
+            false,
+            "Sager will not start with Windows anymore".to_string(),
+        ))
     }
 }
 

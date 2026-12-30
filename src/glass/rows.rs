@@ -1,65 +1,93 @@
-//! Custom rows and small building blocks shared by the pages.
+//! Monochrome black-and-white building blocks shared across the glass popup.
 
 use rust_glass::accessibility::Role;
 use rust_glass::context::Cursor;
 use rust_glass::prelude::*;
 
-/// Tiles carry no meaning in gray; only state gets color. Text colors are
-/// the lighter cousins of the tiles so they stay legible on dark cards.
-pub fn tile_neutral() -> Color {
-    Color::gray(0.28)
+/// Pure monochrome palette — black, silver, and white glass only.
+pub fn ink_white() -> Color {
+    Color::WHITE
 }
-pub fn tile_ok() -> Color {
-    Color::hex(0x2a8a57)
+pub fn ink_soft() -> Color {
+    Color::gray(0.82)
 }
-pub fn tile_warn() -> Color {
-    Color::hex(0xc27c2c)
+pub fn ink_dim() -> Color {
+    Color::gray(0.56)
 }
-pub fn tile_amber() -> Color {
-    Color::hex(0xb9822a)
+pub fn tile_dark() -> Color {
+    Color::gray(0.18)
 }
-pub fn ok_text() -> Color {
-    Color::hex(0x45c486)
-}
-pub fn warn_text() -> Color {
-    Color::hex(0xe6a24a)
+pub fn tile_light() -> Color {
+    Color::WHITE
 }
 
-/// The large title of a page, on a soft shade so it reads over the scene.
-pub fn page_title(ui: &mut Ui, title: &str) {
-    let style = TextStyle::new(ui.ctx.theme.title_size + 4.0).weight(Weight::Bold).wrap(ui.available_width());
-    let layout = ui.layout_text(title, &style);
-    let rect = ui.allocate(layout.size);
-    let dark = ui.surface.darkness() > 0.5;
-    let shade = if dark { Color::black(0.32) } else { Color::white(0.55) };
-    let color = ui.surface.text_color();
-    let mut painter = ui.painter();
-    painter.shadow(rect.expand2(vec2(10.0, 2.0)), 14.0, 18.0, shade);
-    painter.text(rect.min, &layout, color);
-}
-
-/// The top of a page: the title on the left, the primary actions on the
-/// right, on one line.
-pub fn page_header(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
+/// Top compact header for each popup screen.
+pub fn page_header(
+    ui: &mut Ui,
+    title: &str,
+    subtitle: Option<&str>,
+    trailing: impl FnOnce(&mut Ui),
+) {
     ui.horizontal(|ui| {
-        page_title(ui, title);
+        let tc = ui.surface.text_color();
+        let sc = ui.surface.secondary_color();
+        let text_w = (ui.available_width() - 120.0).max(120.0);
+        ui.vertical(text_w, |ui| {
+            ui.spacing = 2.0;
+            ui.styled_text(title, TextStyle::new(22.0).weight(Weight::Bold), tc);
+            if let Some(sub) = subtitle {
+                ui.styled_text(sub, TextStyle::new(12.0).truncate(text_w), sc);
+            }
+        });
         ui.horizontal_right(|ui| {
             ui.horizontal(|ui| {
-                ui.spacing = 10.0;
-                actions(ui);
+                ui.spacing = 6.0;
+                trailing(ui);
             });
         });
     });
 }
 
-/// A short line of secondary text under the page title.
-pub fn page_note(ui: &mut Ui, text: &str) {
-    let style = TextStyle::new(ui.ctx.theme.body_size - 1.0).wrap(ui.available_width());
-    let color = ui.surface.secondary_color();
-    ui.styled_text(text, style, color);
+/// Minimal monochrome pill badge (e.g. "IN PROGRESS", "READY", "OFFLINE").
+pub struct Pill<'a> {
+    text: &'a str,
+    inverted: bool,
 }
 
-/// A labeled status: a small icon followed by text. Trailing details on rows.
+impl<'a> Pill<'a> {
+    pub fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            inverted: false,
+        }
+    }
+    pub fn inverted(mut self) -> Self {
+        self.inverted = true;
+        self
+    }
+}
+
+impl Widget for Pill<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let style = TextStyle::new(10.5).weight(Weight::Semibold);
+        let layout = ui.layout_text(self.text, &style);
+        let size = layout.size + vec2(16.0, 8.0);
+        let mut r = ui.allocate_response(size, Sense::Hover);
+        let (bg, fg, border) = if self.inverted {
+            (Color::WHITE, Color::hex(0x0B0B0C), Color::WHITE)
+        } else {
+            (Color::white(0.08), Color::gray(0.86), Color::white(0.22))
+        };
+        let mut p = ui.painter();
+        p.fill(r.rect, Corner::Capsule, bg);
+        p.stroke(r.rect, Corner::Capsule, 1.0, border);
+        p.text_centered(r.rect, &layout, fg, 1.0);
+        r.hovered = false;
+        r
+    }
+}
+
+/// Small monochrome status tag (icon + label).
 pub struct Tag<'a> {
     icon: Icon,
     color: Color,
@@ -74,28 +102,121 @@ impl<'a> Tag<'a> {
 
 impl Widget for Tag<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let style = TextStyle::new(ui.ctx.theme.body_size - 1.0).weight(Weight::Medium);
+        let style = TextStyle::new(11.5).weight(Weight::Medium);
         let layout = ui.layout_text(self.text, &style);
-        let size = vec2(16.0 + 6.0 + layout.size.x, layout.size.y.max(18.0));
+        let size = vec2(13.0 + 5.0 + layout.size.x, layout.size.y.max(16.0));
         let mut r = ui.allocate_response(size, Sense::Hover);
-        let x = r.rect.min.x;
         let cy = r.rect.center().y;
         let mut p = ui.painter();
-        p.icon(vec2(x + 8.0, cy), 16.0, self.icon, self.color);
-        p.text(vec2(x + 22.0, cy - layout.size.y * 0.5), &layout, self.color);
-        // A plain label, not a control: nothing to click or read as a button.
+        p.icon(vec2(r.rect.min.x + 6.5, cy), 13.0, self.icon, self.color);
+        p.text(
+            vec2(r.rect.min.x + 18.0, cy - layout.size.y * 0.5),
+            &layout,
+            self.color,
+        );
         r.hovered = false;
         r
     }
 }
 
-/// A row inside a card: optional colored icon tile, a title, an optional
-/// second line, and trailing controls on the right. When the trailing side is
-/// too wide for the space left, controls wrap under the text.
+/// The CyberGhost VPN-inspired big circular liquid-glass power / backup button.
+pub fn hero_button(ui: &mut Ui, busy: bool, active: bool, status_label: &str) -> bool {
+    let total_w = ui.available_width();
+    let diam = 136.0;
+    let ring = diam + 22.0;
+    let area = ui.allocate(vec2(total_w, ring + 6.0));
+    let center = area.center();
+    let btn_rect = Rect::from_center_size(center, Vec2::splat(diam));
+    let outer_rect = Rect::from_center_size(center, Vec2::splat(ring));
+
+    let id = ui.next_id();
+    let r = ui.interact(id, btn_rect, Sense::Click);
+    let hover = ui.ctx.animate_bool(id.with("hv"), r.hovered, Tuning::SNAP);
+    let press = ui.ctx.animate_bool(id.with("pr"), r.held, Tuning::PRESS);
+    if r.hovered && !busy {
+        ui.ctx.cursor = Cursor::Pointer;
+    }
+
+    // Outer ambient glass halo ring.
+    {
+        let mut p = ui.painter();
+        let halo_alpha = if busy {
+            0.22
+        } else if active {
+            0.14 + 0.08 * hover
+        } else {
+            0.06 + 0.06 * hover
+        };
+        p.stroke(outer_rect, Corner::Capsule, 1.5, Color::white(halo_alpha));
+        if active && !busy {
+            p.shadow(
+                btn_rect,
+                diam * 0.5,
+                28.0,
+                Color::white(0.10 + 0.06 * hover),
+            );
+        }
+    }
+
+    // Lifted circular liquid-glass lens.
+    let shrink = press * 4.0;
+    let lens_rect = btn_rect.shrink(shrink);
+    let mut mat = Material::CLEAR;
+    mat.refraction = 26.0;
+    mat.depth = 18.0;
+    mat.blur = 2.0;
+    let surface = ui.glass(id.with("lens"), lens_rect, Corner::Capsule, mat, true);
+
+    let style = TextStyle::new(11.5).weight(Weight::Semibold);
+    let label_layout = ui.layout_text(status_label, &style);
+
+    // Subtle crisp inner border & white core ring.
+    {
+        let mut p = ui.painter();
+        let rim = if busy {
+            Color::white(0.55)
+        } else if active {
+            Color::white(0.82 - 0.12 * press)
+        } else {
+            Color::white(0.32 + 0.15 * hover)
+        };
+        p.stroke(lens_rect, Corner::Capsule, 1.5, rim);
+
+        let icon_color = if active || busy {
+            Color::WHITE
+        } else {
+            surface.secondary_color()
+        };
+        let icon = if busy {
+            Icon::Clock
+        } else if active {
+            Icon::Check
+        } else {
+            Icon::Download
+        };
+        p.icon(vec2(center.x, center.y - 11.0), 34.0, icon, icon_color);
+
+        p.text(
+            vec2(center.x - label_layout.size.x * 0.5, center.y + 16.0),
+            &label_layout,
+            Color::white(if active || busy { 0.94 } else { 0.72 }),
+        );
+    }
+
+    if let Some(n) = ui.access(id, Role::Button, btn_rect) {
+        n.label(status_label);
+    }
+    ui.focus_ring(id, lens_rect, Corner::Capsule);
+    r.clicked && !busy
+}
+
+/// Compact row inside a glass card: optional icon tile or Steam photo,
+/// title, optional subtitle, and trailing controls.
 pub struct Row<'a> {
     title: &'a str,
     subtitle: Option<&'a str>,
-    icon: Option<(Icon, Color)>,
+    icon: Option<(Icon, bool)>, // bool = inverted white tile
+    photo: Option<ImageId>,
     clickable: bool,
     chevron: Option<bool>,
     emphasis: bool,
@@ -108,6 +229,7 @@ impl<'a> Row<'a> {
             title,
             subtitle: None,
             icon: None,
+            photo: None,
             clickable: false,
             chevron: None,
             emphasis: false,
@@ -118,21 +240,22 @@ impl<'a> Row<'a> {
         self.subtitle = Some(text);
         self
     }
-    pub fn icon(mut self, icon: Icon, color: Color) -> Self {
-        self.icon = Some((icon, color));
+    pub fn icon(mut self, icon: Icon, inverted: bool) -> Self {
+        self.icon = Some((icon, inverted));
         self
     }
-    /// The whole row is a button, as for a group that folds open.
+    pub fn photo(mut self, image: Option<ImageId>) -> Self {
+        self.photo = image;
+        self
+    }
     pub fn clickable(mut self) -> Self {
         self.clickable = true;
         self
     }
-    /// Draws a folding chevron at the end of the row; `open` points it down.
     pub fn chevron(mut self, open: bool) -> Self {
         self.chevron = Some(open);
         self
     }
-    /// Heavier title, for the things a row is about (a game, a backup).
     pub fn emphasis(mut self) -> Self {
         self.emphasis = true;
         self
@@ -142,40 +265,67 @@ impl<'a> Row<'a> {
         self
     }
 
-    /// Draws the row and returns whether it was clicked.
     pub fn show(self, ui: &mut Ui, trailing: impl FnOnce(&mut Ui)) -> bool {
         let id = ui.next_id();
         let w = ui.available_width();
-        let lead = self.indent + if self.icon.is_some() { 40.0 } else { 0.0 };
-        let chev = if self.chevron.is_some() { 28.0 } else { 0.0 };
-        let body = ui.ctx.theme.body_size;
-        let sub_size = body - 1.0;
-        let title_style = TextStyle::new(body).weight(if self.emphasis { Weight::Semibold } else { Weight::Medium });
+        let has_visual = self.photo.is_some() || self.icon.is_some();
+        let visual_size = if self.photo.is_some() { 38.0 } else { 28.0 };
+        let lead = self.indent + if has_visual { visual_size + 10.0 } else { 0.0 };
+        let chev = if self.chevron.is_some() { 22.0 } else { 0.0 };
+        let title_style = TextStyle::new(13.5).weight(if self.emphasis {
+            Weight::Semibold
+        } else {
+            Weight::Medium
+        });
+        let sub_style = TextStyle::new(11.5);
 
-        // The trailing side was measured last frame; until then it gets the
-        // room right of the title so it can be measured.
-        let measured: Vec2 = ui.ctx.try_get::<Vec2>(id.with("trail")).unwrap_or(Vec2::ZERO);
+        let measured: Vec2 = ui
+            .ctx
+            .try_get::<Vec2>(id.with("trail"))
+            .unwrap_or(Vec2::ZERO);
         let known = measured.x > 0.0;
-        let gap = if known { 16.0 } else { 0.0 };
-        let text_w = (w - lead - chev - if known { measured.x } else { 0.0 } - gap).max(64.0);
+        let gap = if known { 10.0 } else { 0.0 };
+        let text_w = (w - lead - chev - if known { measured.x } else { 0.0 } - gap).max(60.0);
         let title_l = ui.layout_text(self.title, &title_style.truncate(text_w));
-        let sub_l = self.subtitle.map(|s| ui.layout_text(s, &TextStyle::new(sub_size).truncate(text_w)));
+        let sub_l = self
+            .subtitle
+            .map(|s| ui.layout_text(s, &sub_style.truncate(text_w)));
         let sub_h = sub_l.as_ref().map_or(0.0, |l| l.size.y);
         let content_h = title_l.size.y + if sub_l.is_some() { 2.0 + sub_h } else { 0.0 };
-        let h = (content_h + 22.0).max(if self.subtitle.is_some() { 52.0 } else { 48.0 });
+        let min_h = if self.photo.is_some() {
+            50.0
+        } else if self.subtitle.is_some() {
+            46.0
+        } else {
+            40.0
+        };
+        let h = (content_h + 14.0).max(min_h);
 
-        let sense = if self.clickable { Sense::Click } else { Sense::Hover };
-        let min = vec2(lead + 150.0 + chev, h);
-        let r = ui.allocate_response_min(vec2(w, h), min, sense);
-        let (tc, sc, fill) = (ui.surface.text_color(), ui.surface.secondary_color(), ui.surface.fill_color());
+        let sense = if self.clickable {
+            Sense::Click
+        } else {
+            Sense::Hover
+        };
+        let r = ui.allocate_response_min(vec2(w, h), vec2((lead + 90.0 + chev).min(w), h), sense);
+        let (tc, sc, fill) = (
+            ui.surface.text_color(),
+            ui.surface.secondary_color(),
+            ui.surface.fill_color(),
+        );
 
         if self.clickable {
-            let hov = ui.ctx.animate_bool(r.id.with("hv"), r.hovered, Tuning::SNAP);
+            let hov = ui
+                .ctx
+                .animate_bool(r.id.with("hv"), r.hovered, Tuning::SNAP);
             if r.hovered {
                 ui.ctx.cursor = Cursor::Pointer;
             }
             if hov > 0.002 {
-                ui.painter().fill(r.rect.expand2(vec2(10.0, 0.0)), Corner::Radius(10.0), fill.fade(hov));
+                ui.painter().fill(
+                    r.rect.expand2(vec2(6.0, 0.0)),
+                    Corner::Radius(10.0),
+                    fill.fade(hov),
+                );
             }
             if let Some(n) = ui.access(r.id, Role::Button, r.rect) {
                 n.label(self.title);
@@ -188,26 +338,46 @@ impl<'a> Row<'a> {
         let top = r.rect.center().y - content_h * 0.5;
         {
             let mut p = ui.painter();
-            if let Some((icon, color)) = self.icon {
-                let c = vec2(r.rect.min.x + self.indent + 14.0, r.rect.center().y);
-                let b = Rect::from_center_size(c, Vec2::splat(28.0));
-                p.gradient(b, 8.0, color.lerp(Color::WHITE, 0.14), color, vec2(0.0, 1.0));
-                p.icon(c, 17.0, icon, Color::WHITE);
+            if let Some(img) = self.photo {
+                let c = vec2(
+                    r.rect.min.x + self.indent + visual_size * 0.5,
+                    r.rect.center().y,
+                );
+                let b = Rect::from_center_size(c, Vec2::splat(visual_size));
+                p.image(b, 8.0, img, rect(0.0, 0.0, 1.0, 1.0), Color::WHITE);
+                p.stroke(b, Corner::Radius(8.0), 1.0, Color::white(0.24));
+            } else if let Some((icon, inverted)) = self.icon {
+                let c = vec2(
+                    r.rect.min.x + self.indent + visual_size * 0.5,
+                    r.rect.center().y,
+                );
+                let b = Rect::from_center_size(c, Vec2::splat(visual_size));
+                let (bg, fg, border) = if inverted {
+                    (tile_light(), Color::hex(0x0B0B0C), Color::white(0.9))
+                } else {
+                    (tile_dark(), Color::WHITE, Color::white(0.16))
+                };
+                p.fill(b, Corner::Radius(8.0), bg);
+                p.stroke(b, Corner::Radius(8.0), 1.0, border);
+                p.icon(c, 15.0, icon, fg);
             }
             p.text(vec2(text_x, top), &title_l, tc);
             if let Some(l) = &sub_l {
                 p.text(vec2(text_x, top + title_l.size.y + 2.0), l, sc);
             }
             if let Some(open) = self.chevron {
-                let icon = if open { Icon::ChevronDown } else { Icon::ChevronRight };
-                p.icon(vec2(r.rect.max.x - 14.0, r.rect.center().y), 16.0, icon, sc);
+                let icon = if open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                };
+                p.icon(vec2(r.rect.max.x - 10.0, r.rect.center().y), 14.0, icon, sc);
             }
         }
         if self.clickable {
             ui.focus_ring(r.id, r.rect, Corner::Radius(10.0));
         }
 
-        // Trailing controls, right aligned and centered on the row.
         let tr = if known {
             let top = r.rect.center().y - measured.y * 0.5;
             Rect {
@@ -216,7 +386,10 @@ impl<'a> Row<'a> {
             }
         } else {
             Rect {
-                min: vec2(text_x + title_l.size.x.min(text_w) + 16.0, r.rect.min.y + 4.0),
+                min: vec2(
+                    text_x + title_l.size.x.min(text_w) + 10.0,
+                    r.rect.min.y + 4.0,
+                ),
                 max: vec2(r.rect.max.x - chev, r.rect.max.y - 4.0),
             }
         };
@@ -229,35 +402,32 @@ impl<'a> Row<'a> {
     }
 }
 
-/// A card that says what is going on while there is nothing to list yet, or
-/// when something went wrong. Returns the action if its button was pressed.
+/// Monochrome info/empty/error card with optional action button.
 pub fn message_card(
     ui: &mut Ui,
     icon: Icon,
-    color: Color,
     title: &str,
     body: &str,
     action: Option<(&str, bool)>,
 ) -> bool {
     let mut clicked = false;
     ui.card(|ui| {
-        ui.spacing = 12.0;
+        ui.spacing = 10.0;
         let tc = ui.surface.text_color();
         let sc = ui.surface.secondary_color();
         ui.horizontal(|ui| {
-            // Icon tile, same idea as on rows so states line up with lists.
-            let rect = ui.allocate(vec2(32.0, 32.0));
-            let c = rect.center();
-            let b = Rect::from_center_size(c, Vec2::splat(32.0));
-            ui.painter().gradient(b, 9.0, color.lerp(Color::WHITE, 0.14), color, vec2(0.0, 1.0));
-            ui.painter().icon(c, 19.0, icon, Color::WHITE);
-            // Fit beside the icon: a column as wide as the row would wrap
-            // onto the next line.
+            let r = ui.allocate(vec2(30.0, 30.0));
+            let c = r.center();
+            let b = Rect::from_center_size(c, Vec2::splat(30.0));
+            ui.painter().fill(b, Corner::Radius(9.0), tile_dark());
+            ui.painter()
+                .stroke(b, Corner::Radius(9.0), 1.0, Color::white(0.18));
+            ui.painter().icon(c, 16.0, icon, Color::WHITE);
             let text_w = (ui.available_width() - ui.spacing).max(120.0);
             ui.vertical(text_w, |ui| {
-                ui.spacing = 4.0;
-                ui.styled_text(title, TextStyle::new(ui.ctx.theme.body_size + 1.0).weight(Weight::Semibold), tc);
-                ui.styled_text(body, TextStyle::new(ui.ctx.theme.body_size - 1.0).wrap(ui.available_width()), sc);
+                ui.spacing = 3.0;
+                ui.styled_text(title, TextStyle::new(14.0).weight(Weight::Semibold), tc);
+                ui.styled_text(body, TextStyle::new(12.0).wrap(ui.available_width()), sc);
             });
         });
         if let Some((label, primary)) = action {
@@ -273,12 +443,10 @@ pub fn message_card(
     clicked
 }
 
-/// A slim busy line: spinner and what is running.
 pub fn busy_line(ui: &mut Ui, label: &str) {
     let color = ui.surface.secondary_color();
     ui.horizontal(|ui| {
-        ui.add(Spinner::new().size(16.0));
-        let style = TextStyle::new(ui.ctx.theme.body_size - 1.0).weight(Weight::Medium);
-        ui.styled_text(label, style, color);
+        ui.add(Spinner::new().size(15.0));
+        ui.styled_text(label, TextStyle::new(12.0).weight(Weight::Medium), color);
     });
 }

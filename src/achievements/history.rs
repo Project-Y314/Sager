@@ -29,7 +29,10 @@ pub fn save_achievements_history(achievements: &[Achievement]) {
 pub fn record_unlocked_achievement(ach: &Achievement) {
     let mut history = load_achievements_history();
     // Check if already in history
-    if !history.iter().any(|a| a.id == ach.id && a.game_name == ach.game_name) {
+    if !history
+        .iter()
+        .any(|a| a.id == ach.id && a.game_name == ach.game_name)
+    {
         history.insert(0, ach.clone());
         save_achievements_history(&history);
     }
@@ -69,7 +72,9 @@ pub fn sync_achievement_to_launcher(ach: &Achievement) {
             serde_json::Map::new()
         };
 
-        let now = ach.unlock_time.unwrap_or_else(|| chrono::Utc::now().timestamp());
+        let now = ach
+            .unlock_time
+            .unwrap_or_else(|| chrono::Utc::now().timestamp());
         let entry = serde_json::json!({
             "earned": true,
             "earned_time": now

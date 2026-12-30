@@ -80,10 +80,8 @@ impl AchievementCatalog {
                                         }
                                     }
 
-                                    let title = def
-                                        .displayName
-                                        .clone()
-                                        .unwrap_or_else(|| def.name.clone());
+                                    let title =
+                                        def.displayName.clone().unwrap_or_else(|| def.name.clone());
                                     let description = def.description.clone().unwrap_or_default();
                                     let is_hidden = def
                                         .hidden
@@ -104,6 +102,14 @@ impl AchievementCatalog {
                                         } else {
                                             def.icongray.clone()
                                         },
+                                        icon_url: (if is_earned {
+                                            def.icon.as_deref()
+                                        } else {
+                                            def.icongray.as_deref()
+                                        })
+                                        .map(|icon| {
+                                            super::steam_images::icon_url(&app_id_str, icon)
+                                        }),
                                         launcher: Some("Goldberg SteamEmu".to_string()),
                                         hidden: is_hidden,
                                     };
@@ -133,6 +139,7 @@ impl AchievementCatalog {
                                         unlocked: true,
                                         unlock_time: *u_time,
                                         icon_path: None,
+                                        icon_url: None,
                                         launcher: Some("Goldberg SteamEmu".to_string()),
                                         hidden: false,
                                     });
@@ -171,10 +178,8 @@ impl AchievementCatalog {
         }
 
         // 2. Incorporate custom / non-Goldberg games from history (e.g. Project Lightning or manual triggers)
-        let existing_app_ids: HashSet<String> = summaries
-            .iter()
-            .filter_map(|s| s.app_id.clone())
-            .collect();
+        let existing_app_ids: HashSet<String> =
+            summaries.iter().filter_map(|s| s.app_id.clone()).collect();
 
         for (game_key, achs) in history_by_game {
             if existing_app_ids.contains(&game_key) {
@@ -328,7 +333,9 @@ impl AchievementCatalog {
 
         // 4. Locate full achievement definitions catalog:
         // A) Directly inside goldberg save folder steam_settings
-        let local_steam_settings = goldberg_save_folder.join("steam_settings").join("achievements.json");
+        let local_steam_settings = goldberg_save_folder
+            .join("steam_settings")
+            .join("achievements.json");
         if local_steam_settings.exists() {
             catalog = Self::load_raw_catalog(&local_steam_settings);
         }
@@ -355,8 +362,12 @@ impl AchievementCatalog {
                         for entry in entries.flatten() {
                             let p = entry.path();
                             if p.is_dir() {
-                                let folder_str = p.file_name().unwrap_or_default().to_string_lossy();
-                                if folder_str.to_lowercase().contains(&search_name.to_lowercase()) {
+                                let folder_str =
+                                    p.file_name().unwrap_or_default().to_string_lossy();
+                                if folder_str
+                                    .to_lowercase()
+                                    .contains(&search_name.to_lowercase())
+                                {
                                     catalog = Self::find_catalog_in_game_folder(&p);
                                     if catalog.is_some() {
                                         break;
@@ -423,7 +434,8 @@ pub fn extract_acf_key(acf_content: &str, key: &str) -> Option<String> {
 pub fn clean_game_name(raw: &str) -> String {
     let mut cleaned = String::new();
     for c in raw.chars() {
-        if c.is_ascii_alphanumeric() || c.is_ascii_whitespace() || ":-–—_.'\"!&(),".contains(c) {
+        if c.is_ascii_alphanumeric() || c.is_ascii_whitespace() || ":-–—_.'\"!&(),".contains(c)
+        {
             cleaned.push(c);
         }
     }

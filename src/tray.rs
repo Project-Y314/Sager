@@ -14,8 +14,9 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    GetCursorPos, GetMessageW, LoadIconW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
-    TrackPopupMenu, TranslateMessage, IDI_APPLICATION, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+    EnumWindows, GetCursorPos, GetMessageW, GetWindowTextW, IsWindowVisible, LoadIconW,
+    PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow, TrackPopupMenu,
+    TranslateMessage, IDI_APPLICATION, MF_GRAYED, MF_SEPARATOR, MF_STRING, SW_RESTORE,
     TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP,
     WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
@@ -157,7 +158,7 @@ fn shackle_dist(px: f32, py: f32) -> f32 {
         .min(seg_v_dist(px, py, 21.6, 8.0, 14.0))
 }
 
-/// The keyhole: small ring + stem, drawn in the accent cyan.
+/// The keyhole: small ring + stem.
 fn key_dist(px: f32, py: f32) -> f32 {
     let dx = px - 16.0;
     let dy = py - 19.0;
@@ -176,21 +177,11 @@ fn outline_icon_pixels() -> [u32; 32 * 32] {
             let d_shackle = shackle_dist(px, py);
             let d_key = key_dist(px, py);
 
-            let mut d = d_body.min(d_shackle);
-            let mut cyan = false;
-            if d_key < d {
-                d = d_key;
-                cyan = true;
-            }
-
+            let d = d_body.min(d_shackle).min(d_key);
             let alpha = coverage(d);
             if alpha > 0 {
-                let (r, g, b) = if cyan {
-                    (126u32, 200u32, 244u32)
-                } else {
-                    (255u32, 255u32, 255u32)
-                };
-                pixels[y * 32 + x] = (alpha << 24) | (r << 16) | (g << 8) | b;
+                // Pure black-and-white outline.
+                pixels[y * 32 + x] = (alpha << 24) | 0x00FFFFFF;
             }
         }
     }
@@ -402,9 +393,49 @@ thread_local! {
         std::cell::RefCell::new("http://127.0.0.1:3939".to_string());
 }
 
+unsafe extern "system" fn find_glass_window(hwnd: HWND, lparam: LPARAM) -> i32 {
+    let mut buf = [0u16; 256];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n > 0
+        && IsWindowVisible(hwnd) != 0
+        && String::from_utf16_lossy(&buf[..n as usize]) == "Sager"
+    {
+        *(lparam as *mut HWND) = hwnd;
+        return 0;
+    }
+    1
+}
+
+fn existing_glass_window() -> Option<HWND> {
+    unsafe {
+        let mut found: HWND = null_mut();
+        EnumWindows(Some(find_glass_window), &mut found as *mut HWND as LPARAM);
+        if found.is_null() {
+            None
+        } else {
+            Some(found)
+        }
+    }
+}
+
+/// Brings the existing popup above the tray instead of opening another one.
+pub fn focus_glass_window() -> bool {
+    if let Some(hwnd) = existing_glass_window() {
+        unsafe {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+        return true;
+    }
+    false
+}
+
 pub fn open_dashboard() {
-    // Prefer the native Liquid Glass window when it was built next to the
-    // tray app. Without it, fall back to the browser dashboard as before.
+    // One minimal glass popup: bring the existing one forward on the next
+    // tray click instead of opening a stack of windows.
+    if focus_glass_window() {
+        return;
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(glass) = exe.parent().map(|dir| dir.join("sager-glass.exe")) {
             if glass.exists() && std::process::Command::new(&glass).spawn().is_ok() {
@@ -439,6 +470,7 @@ pub fn start_notification_listener(
                     &notif.game_name,
                     &notif.title,
                     &notif.description,
+                    notif.icon_path.as_deref(),
                 );
 
                 // Also post a tray balloon so players still see it after
@@ -523,12 +555,23 @@ pub unsafe extern "system" fn tray_window_proc(
                 ID_OPEN_DASHBOARD => open_dashboard(),
                 ID_BACKUP_ALL => {
                     let cfg = load_config();
-                    let results = crate::backup::SaveArchiver::backup_all(&cfg);
-                    let success = results.iter().filter(|r| r.is_ok()).count();
+                    let results = crate::backup::SaveArchiver::backup_all_destinations(&cfg);
+                    let sources = results.len();
+                    let synced = results
+                        .iter()
+                        .filter(|(_, saves, _)| {
+                            !saves.is_empty() && saves.iter().all(|r| r.is_ok())
+                        })
+                        .count();
+                    let games = results
+                        .iter()
+                        .map(|(_, saves, _)| saves.len())
+                        .max()
+                        .unwrap_or(0);
                     let handle = TrayHandle(hwnd as isize);
                     handle.show_balloon_notification(
                         "Backup complete",
-                        &format!("{} of {} games saved", success, results.len()),
+                        &format!("{games} games saved · {synced}/{sources} sources ready"),
                         false,
                     );
                 }

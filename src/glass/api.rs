@@ -1,10 +1,8 @@
 //! Bridge to Sager's local engine.
 //!
-//! The window talks to the same local HTTP API the browser dashboard uses
-//! (`127.0.0.1:<web_port>`). When the tray app (`sager.exe`) is already
-//! running, the window simply attaches to it, so both share live state. When
-//! it is not, the window starts the same engine in-process: web server,
-//! achievement watcher and the automatic backup loop.
+//! Talks to `127.0.0.1:<web_port>`. When the tray app (`sager.exe`) is already
+//! running, the glass popup attaches to it directly. Otherwise it starts the
+//! same engine in-process (watcher + mid-game overlay + sound + auto-backup).
 
 use crate::achievements::{AchievementNotification, AchievementWatcher};
 use crate::backup::SaveArchiver;
@@ -14,10 +12,24 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+#[allow(dead_code)]
+pub struct Destination {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub path: String,
+    pub enabled: bool,
+    pub achievements: bool,
+    pub writable: bool,
+    pub backups_count: usize,
+    pub achievements_backed_up: bool,
+}
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -35,6 +47,7 @@ pub struct Status {
     pub google_drive_running: bool,
     pub google_drive_installed: bool,
     pub startup_enabled: bool,
+    pub destinations: Vec<Destination>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -75,9 +88,11 @@ pub struct Backup {
 }
 
 impl Backup {
-    /// The moment the backup was made, for sorting and showing.
     pub fn timestamp(&self) -> i64 {
-        self.manifest.as_ref().map(|m| m.backup_timestamp).unwrap_or(0)
+        self.manifest
+            .as_ref()
+            .map(|m| m.backup_timestamp)
+            .unwrap_or(0)
     }
 }
 
@@ -93,11 +108,22 @@ pub struct Achievement {
     pub unlocked: bool,
     pub unlock_time: Option<i64>,
     pub icon_path: Option<String>,
+    pub icon_url: Option<String>,
     pub launcher: Option<String>,
     pub hidden: bool,
 }
 
-/// A handle to the local engine. Cheap to copy into worker threads.
+impl Achievement {
+    /// Stable cache key for this achievement's photo texture.
+    pub fn photo_key(&self) -> String {
+        format!(
+            "{}:{}",
+            self.app_id.as_deref().unwrap_or(&self.game_name),
+            self.id
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Api {
     pub port: u16,
@@ -105,15 +131,24 @@ pub struct Api {
 
 impl Api {
     pub fn status(&self) -> Result<Status, String> {
-        get_json(self.port, "/api/status", Duration::from_secs(120))
+        get_json(self.port, "/api/status", Duration::from_secs(60))
     }
 
     pub fn games(&self) -> Result<Vec<Game>, String> {
-        get_json(self.port, "/api/games", Duration::from_secs(120))
+        get_json(self.port, "/api/games", Duration::from_secs(60))
     }
 
-    pub fn backups(&self) -> Result<Vec<(String, Vec<Backup>)>, String> {
-        get_json(self.port, "/api/backups", Duration::from_secs(120))
+    pub fn backups(
+        &self,
+        destination_id: Option<&str>,
+    ) -> Result<Vec<(String, Vec<Backup>)>, String> {
+        let path = match destination_id {
+            Some(id) if !id.is_empty() => {
+                format!("/api/backups?destination_id={}", encode_param(id))
+            }
+            _ => "/api/backups".to_string(),
+        };
+        get_json(self.port, &path, Duration::from_secs(60))
     }
 
     pub fn achievements(&self) -> Result<Vec<Achievement>, String> {
@@ -121,58 +156,178 @@ impl Api {
     }
 
     pub fn backup_all(&self) -> Result<String, String> {
-        let v = post_json(self.port, "/api/backup", &json!({ "all": true }), Duration::from_secs(1800))?;
+        let v = post_json(
+            self.port,
+            "/api/backup",
+            &json!({ "all": true }),
+            Duration::from_secs(1800),
+        )?;
         Ok(message_of(&v))
     }
 
-    pub fn backup_game(&self, name: &str, source_path: &str) -> Result<String, String> {
-        let body = json!({ "game_name": name, "source_path": source_path });
+    pub fn backup_destination(&self, dest_id: &str) -> Result<String, String> {
+        let v = post_json(
+            self.port,
+            "/api/backup",
+            &json!({ "all": true, "destination_id": dest_id }),
+            Duration::from_secs(1800),
+        )?;
+        Ok(message_of(&v))
+    }
+
+    pub fn backup_game(
+        &self,
+        name: &str,
+        source_path: &str,
+        dest_id: Option<&str>,
+    ) -> Result<String, String> {
+        let mut body = json!({ "game_name": name, "source_path": source_path });
+        if let Some(id) = dest_id {
+            body["destination_id"] = Value::String(id.to_string());
+        }
         let v = post_json(self.port, "/api/backup", &body, Duration::from_secs(1800))?;
         Ok(message_of(&v))
     }
 
     pub fn restore(&self, zip_path: &str) -> Result<String, String> {
-        let v = post_json(self.port, "/api/restore", &json!({ "zip_path": zip_path }), Duration::from_secs(1800))?;
+        let v = post_json(
+            self.port,
+            "/api/restore",
+            &json!({ "zip_path": zip_path }),
+            Duration::from_secs(1800),
+        )?;
         Ok(message_of(&v))
     }
 
+    pub fn restore_achievements(&self, dest_id: Option<&str>) -> Result<String, String> {
+        let body = match dest_id {
+            Some(id) => json!({ "destination_id": id }),
+            None => json!({}),
+        };
+        let v = post_json(
+            self.port,
+            "/api/restore-achievements",
+            &body,
+            Duration::from_secs(60),
+        )?;
+        Ok(message_of(&v))
+    }
+
+    pub fn destination_action(&self, body: &Value) -> Result<(String, Vec<Destination>), String> {
+        let v = post_json(
+            self.port,
+            "/api/destinations",
+            body,
+            Duration::from_secs(30),
+        )?;
+        let msg = message_of(&v);
+        let list = v
+            .get("destinations")
+            .cloned()
+            .and_then(|d| serde_json::from_value::<Vec<Destination>>(d).ok())
+            .unwrap_or_default();
+        Ok((msg, list))
+    }
+
     pub fn save_config(&self, patch: &Value) -> Result<(), String> {
-        post_json(self.port, "/api/config", patch, Duration::from_secs(60)).map(|_| ())
+        post_json(self.port, "/api/config", patch, Duration::from_secs(30)).map(|_| ())
     }
 
     pub fn set_startup(&self, enabled: bool) -> Result<(bool, String), String> {
-        let v = post_json(self.port, "/api/startup", &json!({ "enabled": enabled }), Duration::from_secs(60))?;
+        let v = post_json(
+            self.port,
+            "/api/startup",
+            &json!({ "enabled": enabled }),
+            Duration::from_secs(30),
+        )?;
         let state = v.get("enabled").and_then(Value::as_bool).unwrap_or(enabled);
         Ok((state, message_of(&v)))
     }
 
     pub fn open_folder(&self) -> Result<(), String> {
-        post_json(self.port, "/api/open-folder", &json!({}), Duration::from_secs(30)).map(|_| ())
+        post_json(
+            self.port,
+            "/api/open-folder",
+            &json!({}),
+            Duration::from_secs(15),
+        )
+        .map(|_| ())
+    }
+
+    pub fn open_destination(&self, id: &str) -> Result<(), String> {
+        post_json(
+            self.port,
+            "/api/open-destination",
+            &json!({ "id": id }),
+            Duration::from_secs(15),
+        )
+        .map(|_| ())
+    }
+
+    pub fn pick_folder(&self) -> Result<Option<String>, String> {
+        let v = post_json(
+            self.port,
+            "/api/pick-folder",
+            &json!({}),
+            Duration::from_secs(300),
+        )?;
+        Ok(v.get("path").and_then(Value::as_str).map(str::to_string))
+    }
+
+    pub fn preview_achievement(&self) -> Result<String, String> {
+        let v = post_json(
+            self.port,
+            "/api/preview-achievement",
+            &json!({}),
+            Duration::from_secs(15),
+        )?;
+        Ok(message_of(&v))
     }
 
     pub fn launch_drive(&self) -> Result<String, String> {
-        let v = post_json(self.port, "/api/launch-drive", &json!({}), Duration::from_secs(30))?;
+        let v = post_json(
+            self.port,
+            "/api/launch-drive",
+            &json!({}),
+            Duration::from_secs(20),
+        )?;
         Ok(message_of(&v))
     }
 }
 
-/// Whether a message returned by the engine reports success.
 pub fn message_ok(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     !(lower.starts_with("backup failed")
         || lower.starts_with("restore failed")
         || lower.starts_with("failed")
+        || lower.starts_with("no achievement backup")
+        || lower.starts_with("sager can't write")
         || lower.contains(" 0 of "))
+}
+
+fn encode_param(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 fn message_of(v: &Value) -> String {
     v.get("message")
         .and_then(Value::as_str)
         .map(str::to_string)
-        .unwrap_or_else(|| "Sager didn't send back a message.".to_string())
+        .unwrap_or_else(|| "Done.".to_string())
 }
 
-fn get_json<T: serde::de::DeserializeOwned>(port: u16, path: &str, timeout: Duration) -> Result<T, String> {
+fn get_json<T: serde::de::DeserializeOwned>(
+    port: u16,
+    path: &str,
+    timeout: Duration,
+) -> Result<T, String> {
     let (code, body) = http(port, "GET", path, None, timeout)?;
     decode(code, path, &body)
 }
@@ -185,22 +340,21 @@ fn post_json(port: u16, path: &str, body: &Value, timeout: Duration) -> Result<V
 
 fn decode<T: serde::de::DeserializeOwned>(code: u16, path: &str, body: &str) -> Result<T, String> {
     if code != 200 {
-        return Err(format!("Sager's engine returned HTTP {code} for {path}."));
+        return Err(format!("Engine returned HTTP {code} for {path}."));
     }
-    serde_json::from_str(body).map_err(|e| {
-        format!(
-            "Couldn't read Sager's answer for {path} ({e}). sager.exe and sager-glass.exe may be different versions."
-        )
-    })
+    serde_json::from_str(body).map_err(|e| format!("Couldn't parse {path}: {e}"))
 }
 
-/// One request over a fresh loopback connection. Returns the status code and
-/// the body. `Connection: close` lets us read until the engine hangs up.
-fn http(port: u16, method: &str, path: &str, body: Option<&str>, timeout: Duration) -> Result<(u16, String), String> {
+fn http(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    timeout: Duration,
+) -> Result<(u16, String), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(1200)).map_err(|e| {
-        format!("Couldn't reach Sager's engine on 127.0.0.1:{port} ({e}). It may still be starting, or another program took the port.")
-    })?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(1200))
+        .map_err(|e| format!("Couldn't reach Sager on 127.0.0.1:{port} ({e})."))?;
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
     let payload = body.unwrap_or("");
@@ -210,16 +364,14 @@ fn http(port: u16, method: &str, path: &str, body: Option<&str>, timeout: Durati
     );
     stream
         .write_all(request.as_bytes())
-        .map_err(|e| format!("Couldn't send the request to Sager's engine ({e})."))?;
+        .map_err(|e| format!("Request failed ({e})."))?;
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).map_err(|e| {
-        format!(
-            "Sager's engine didn't answer {path} in time ({e}). The operation may still be running; check again in a moment."
-        )
-    })?;
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("Timed out waiting for {path} ({e})."))?;
     let text = String::from_utf8_lossy(&raw);
     let Some((head, body)) = text.split_once("\r\n\r\n") else {
-        return Err("Sager's engine sent an answer the window couldn't read. Make sure sager.exe and sager-glass.exe are the same version.".to_string());
+        return Err("Unreadable response from Sager engine.".to_string());
     };
     let code = head
         .lines()
@@ -228,34 +380,82 @@ fn http(port: u16, method: &str, path: &str, body: Option<&str>, timeout: Durati
         .and_then(|c| c.parse::<u16>().ok())
         .unwrap_or(0);
     if code == 0 {
-        return Err("Sager's engine sent an answer the window couldn't read. Make sure sager.exe and sager-glass.exe are the same version.".to_string());
+        return Err("Invalid HTTP status from Sager engine.".to_string());
     }
     Ok((code, body.to_string()))
 }
 
-/// The local engine, either the running tray app or one started in-process.
 pub struct Backend {
     api: Api,
-    /// True when this process started the engine itself.
     pub embedded: bool,
-    /// Keeps the in-process engine alive as long as the window is open.
-    _keep: Option<(Receiver<AchievementNotification>, Arc<Mutex<SagerConfig>>)>,
+    _keep: Option<Arc<Mutex<SagerConfig>>>,
 }
 
 impl Backend {
     pub fn start() -> Self {
+        Self::start_inner(false)
+    }
+
+    /// Starts the real tray application beside the popup when it is available.
+    /// Headless captures use [`Backend::start`] so they never leave a tray process behind.
+    pub fn start_with_tray() -> Self {
+        Self::start_inner(true)
+    }
+
+    fn start_inner(prefer_tray: bool) -> Self {
         let config = load_config();
         let port = config.web_port;
         if probe(port) {
-            return Self { api: Api { port }, embedded: false, _keep: None };
+            return Self {
+                api: Api { port },
+                embedded: false,
+                _keep: None,
+            };
         }
 
-        // No tray app is listening: start the same engine here.
+        if prefer_tray && launch_tray_sibling() {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if probe(port) {
+                    return Self {
+                        api: Api { port },
+                        embedded: false,
+                        _keep: None,
+                    };
+                }
+                thread::sleep(Duration::from_millis(60));
+            }
+        }
+
+        // No tray app is running yet: start the engine here so the popup
+        // always works standalone, including mid-game popups and multi-source
+        // auto backups.
         let shared = Arc::new(Mutex::new(config));
         let (tx, rx) = std::sync::mpsc::channel::<AchievementNotification>();
         let watcher = AchievementWatcher::new(tx);
         watcher.start(Arc::clone(&shared));
         WebServer::start(Arc::clone(&shared));
+
+        let notif_cfg = Arc::clone(&shared);
+        thread::spawn(move || {
+            while let Ok(notif) = rx.recv() {
+                let (notify, sound) = {
+                    let c = notif_cfg.lock().unwrap();
+                    (c.notifications_enabled, c.sound_enabled)
+                };
+                if sound {
+                    crate::audio::play_steam_achievement_sound();
+                }
+                if notify {
+                    crate::overlay::show_steam_overlay(
+                        &notif.game_name,
+                        &notif.title,
+                        &notif.description,
+                        notif.icon_path.as_deref(),
+                    );
+                }
+            }
+        });
 
         let backup_config = Arc::clone(&shared);
         thread::spawn(move || loop {
@@ -266,13 +466,12 @@ impl Backend {
             if enabled {
                 thread::sleep(Duration::from_secs(interval_mins.max(5) * 60));
                 let cfg = backup_config.lock().unwrap().clone();
-                let _ = SaveArchiver::backup_all(&cfg);
+                let _ = SaveArchiver::backup_all_destinations(&cfg);
             } else {
                 thread::sleep(Duration::from_secs(60));
             }
         });
 
-        // Give the tiny HTTP server a moment to bind before the first call.
         let deadline = Instant::now() + Duration::from_secs(4);
         while Instant::now() < deadline {
             if probe(port) {
@@ -281,7 +480,11 @@ impl Backend {
             thread::sleep(Duration::from_millis(40));
         }
 
-        Self { api: Api { port }, embedded: true, _keep: Some((rx, shared)) }
+        Self {
+            api: Api { port },
+            embedded: true,
+            _keep: Some(shared),
+        }
     }
 
     pub fn api(&self) -> Api {
@@ -289,8 +492,16 @@ impl Backend {
     }
 }
 
-/// Anything that answers HTTP on the port means an engine is alive; the probe
-/// path is unknown to it, so it costs the engine nothing (a 404 is fine).
+fn launch_tray_sibling() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(tray) = exe.parent().map(|dir| dir.join("sager.exe")) else {
+        return false;
+    };
+    tray.is_file() && std::process::Command::new(tray).spawn().is_ok()
+}
+
 fn probe(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {

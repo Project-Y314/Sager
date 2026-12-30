@@ -23,19 +23,6 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
-/// "Today, 14:02", "Yesterday, 09:10" or "29 Dec 2026".
-pub fn day(ts: i64) -> String {
-    let Some(dt) = local(ts) else {
-        return "an unknown date".to_string();
-    };
-    let days = (Local::now().date_naive() - dt.date_naive()).num_days();
-    match days {
-        0 => format!("Today, {}", dt.format("%H:%M")),
-        1 => format!("Yesterday, {}", dt.format("%H:%M")),
-        _ => dt.format("%-d %b %Y").to_string(),
-    }
-}
-
 /// "Today, 14:02", "Yesterday, 09:10" or "29 Dec 2026, 18:20".
 pub fn moment(ts: i64) -> String {
     let Some(dt) = local(ts) else {
@@ -51,7 +38,9 @@ pub fn moment(ts: i64) -> String {
 
 /// "29 Dec 2026" from a unix timestamp.
 pub fn date(ts: i64) -> String {
-    local(ts).map(|dt| dt.format("%-d %b %Y").to_string()).unwrap_or_else(|| "Unknown date".to_string())
+    local(ts)
+        .map(|dt| dt.format("%-d %b %Y").to_string())
+        .unwrap_or_else(|| "Unknown date".to_string())
 }
 
 /// Turns the engine's "2026-12-29 18:20:11" into the same friendly form.
@@ -68,7 +57,10 @@ pub fn stored_moment(s: &str) -> String {
 /// "45 minutes", "1 hour", "12 hours".
 pub fn interval(minutes: u64) -> String {
     if minutes < 60 {
-        format!("{minutes} {}", if minutes == 1 { "minute" } else { "minutes" })
+        format!(
+            "{minutes} {}",
+            if minutes == 1 { "minute" } else { "minutes" }
+        )
     } else {
         let hours = minutes / 60;
         let rest = minutes % 60;

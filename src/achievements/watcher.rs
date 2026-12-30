@@ -37,16 +37,14 @@ impl AchievementWatcher {
         let last_modified_cache = Arc::clone(&self.last_modified_cache);
         let tx = self.notifier_tx.clone();
 
-        thread::spawn(move || {
-            loop {
-                let config = {
-                    let lock = config_provider.lock().unwrap();
-                    lock.clone()
-                };
+        thread::spawn(move || loop {
+            let config = {
+                let lock = config_provider.lock().unwrap();
+                lock.clone()
+            };
 
-                Self::poll_achievements(&config, &known_unlocked, &last_modified_cache, &tx);
-                thread::sleep(Duration::from_secs(4));
-            }
+            Self::poll_achievements(&config, &known_unlocked, &last_modified_cache, &tx);
+            thread::sleep(Duration::from_secs(4));
         });
     }
 
@@ -82,7 +80,13 @@ impl AchievementWatcher {
         }
 
         for path in watch_paths {
-            Self::scan_directory_for_achievements(&path, config, known_unlocked, last_modified_cache, tx);
+            Self::scan_directory_for_achievements(
+                &path,
+                config,
+                known_unlocked,
+                last_modified_cache,
+                tx,
+            );
         }
     }
 
@@ -95,7 +99,13 @@ impl AchievementWatcher {
     ) {
         if !dir.is_dir() {
             if dir.file_name().map_or(false, |f| f == "achievements.json") {
-                Self::process_achievement_file(dir, config, known_unlocked, last_modified_cache, tx);
+                Self::process_achievement_file(
+                    dir,
+                    config,
+                    known_unlocked,
+                    last_modified_cache,
+                    tx,
+                );
             }
             return;
         }
@@ -103,7 +113,13 @@ impl AchievementWatcher {
         // Check if directly in this directory
         let direct_file = dir.join("achievements.json");
         if direct_file.exists() {
-            Self::process_achievement_file(&direct_file, config, known_unlocked, last_modified_cache, tx);
+            Self::process_achievement_file(
+                &direct_file,
+                config,
+                known_unlocked,
+                last_modified_cache,
+                tx,
+            );
         }
 
         // Check subdirectories (e.g. %APPDATA%/Goldberg SteamEmu Saves/<appid>/achievements.json)
@@ -113,7 +129,13 @@ impl AchievementWatcher {
                 if sub_path.is_dir() {
                     let ach_file = sub_path.join("achievements.json");
                     if ach_file.exists() {
-                        Self::process_achievement_file(&ach_file, config, known_unlocked, last_modified_cache, tx);
+                        Self::process_achievement_file(
+                            &ach_file,
+                            config,
+                            known_unlocked,
+                            last_modified_cache,
+                            tx,
+                        );
                     }
                 }
             }
@@ -153,7 +175,9 @@ impl AchievementWatcher {
         if let Some(aid) = &app_id {
             if let Some(parent) = file_path.parent() {
                 let (resolved_title, catalog_opt) =
-                    super::catalog::AchievementCatalog::resolve_game_and_catalog(aid, parent, config);
+                    super::catalog::AchievementCatalog::resolve_game_and_catalog(
+                        aid, parent, config,
+                    );
                 game_name = resolved_title;
                 if let Some(defs) = catalog_opt {
                     for d in defs {
@@ -162,6 +186,22 @@ impl AchievementWatcher {
                 }
             }
         }
+        // Steam's public icon list (cached from an earlier look-up or fetched
+        // once when a new achievement arrives).
+        let steam_defs = app_id
+            .as_deref()
+            .map(super::steam_images::load_cached_schema)
+            .unwrap_or_default();
+        let icon_name_for = |key: &str| -> Option<String> {
+            catalog_map
+                .get(key)
+                .and_then(|d| d.icon.clone())
+                .or_else(|| {
+                    super::steam_images::find_def(&steam_defs, key)
+                        .map(|d| d.icon_achieved.clone())
+                        .filter(|s| !s.is_empty())
+                })
+        };
 
         // Try parsing JSON content
         let Ok(json_val) = serde_json::from_str::<serde_json::Value>(&content) else {
@@ -232,6 +272,10 @@ impl AchievementWatcher {
                         unlocked: true,
                         unlock_time,
                         icon_path: None,
+                        icon_url: app_id
+                            .as_deref()
+                            .zip(icon_name_for(ach_key))
+                            .map(|(aid, icon)| super::steam_images::icon_url(aid, &icon)),
                         launcher: None,
                         hidden: false,
                     });
@@ -248,11 +292,12 @@ impl AchievementWatcher {
                     if let Some(n) = obj.get("name").and_then(|v| v.as_str()) {
                         id = n.to_string();
                     }
-                    let display_name = if let Some(dn) = obj.get("displayName").and_then(|v| v.as_str()) {
-                        dn.to_string()
-                    } else {
-                        id.clone()
-                    };
+                    let display_name =
+                        if let Some(dn) = obj.get("displayName").and_then(|v| v.as_str()) {
+                            dn.to_string()
+                        } else {
+                            id.clone()
+                        };
                     if let Some(desc) = obj.get("description").and_then(|v| v.as_str()) {
                         description = desc.to_string();
                     }
@@ -266,6 +311,10 @@ impl AchievementWatcher {
                     }
 
                     if unlocked && !id.is_empty() {
+                        let icon_url = app_id
+                            .as_deref()
+                            .zip(icon_name_for(&id))
+                            .map(|(aid, icon)| super::steam_images::icon_url(aid, &icon));
                         achievements.push(Achievement {
                             id,
                             game_name: game_name.clone(),
@@ -275,6 +324,7 @@ impl AchievementWatcher {
                             unlocked: true,
                             unlock_time,
                             icon_path: None,
+                            icon_url,
                             launcher: None,
                             hidden: false,
                         });
@@ -284,26 +334,62 @@ impl AchievementWatcher {
         }
 
         let now = chrono::Utc::now().timestamp();
-        for ach in achievements {
+        let parent_dir = file_path.parent();
+        for mut ach in achievements {
             let unique_key = format!("{}:{}", ach.game_name, ach.id);
             let mut known = known_unlocked.lock().unwrap();
 
             if !known.contains(&unique_key) {
                 known.insert(unique_key);
+                drop(known);
+
+                // Resolve the Steam achievement photo for this new unlock
+                // (local Goldberg image first, then cached/fetched Steam CDN).
+                let mut local_icon = None;
+                let catalog_icon = icon_name_for(&ach.id);
+                if let (Some(parent), Some(icon)) = (parent_dir, catalog_icon.as_deref()) {
+                    local_icon = super::steam_images::find_local_icon(parent, icon);
+                }
+                if local_icon.is_none() {
+                    if let Some(aid) = ach.app_id.as_deref() {
+                        let defs = if steam_defs.is_empty() {
+                            super::steam_images::fetch_schema(aid)
+                        } else {
+                            steam_defs.clone()
+                        };
+                        let icon = catalog_icon
+                            .or_else(|| {
+                                super::steam_images::find_def(&defs, &ach.id)
+                                    .or_else(|| super::steam_images::find_def(&defs, &ach.title))
+                                    .map(|d| d.icon_achieved.clone())
+                            })
+                            .filter(|s| !s.is_empty());
+                        if let Some(icon) = icon {
+                            local_icon = super::steam_images::ensure_icon(aid, &icon);
+                            if ach.icon_url.is_none() {
+                                ach.icon_url = Some(super::steam_images::icon_url(aid, &icon));
+                            }
+                        }
+                    }
+                }
 
                 // Record to history file
                 let mut ach_to_save = ach.clone();
                 if ach_to_save.unlock_time.is_none() {
                     ach_to_save.unlock_time = Some(now);
                 }
+                ach_to_save.icon_path =
+                    local_icon.as_ref().map(|p| p.to_string_lossy().to_string());
                 record_unlocked_achievement(&ach_to_save);
 
-                // Send notification
+                // Send notification with the Steam photo, so it pops up mid-game.
                 let notif = AchievementNotification {
                     game_name: ach.game_name.clone(),
                     title: ach.title.clone(),
                     description: ach.description.clone(),
                     unlock_time: ach_to_save.unlock_time.unwrap_or(now),
+                    icon_path: ach_to_save.icon_path.clone(),
+                    icon_url: ach_to_save.icon_url.clone(),
                 };
                 let _ = tx.send(notif);
             }
@@ -316,7 +402,11 @@ impl AchievementWatcher {
         let mut game_name = "Unknown Game".to_string();
 
         if let Some(p) = parent {
-            let folder_name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let folder_name = p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
 
             // Check if folder name is all digits (Steam AppID)
             if folder_name.chars().all(|c| c.is_ascii_digit()) && !folder_name.is_empty() {
