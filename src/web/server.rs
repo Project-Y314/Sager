@@ -4,10 +4,31 @@ use crate::config::{self, get_drive_status, save_config, SagerConfig};
 use crate::set_windows_startup;
 use crate::web::ui::get_dashboard_html;
 use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 use tiny_http::{Header, Method, Response, Server, StatusCode};
+
+/// Whether a Sager engine is already serving the local API.
+pub fn engine_is_running(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(900)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(900)));
+    let req = format!(
+        "GET /api/__sager_probe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 64];
+    matches!(stream.read(&mut buf), Ok(n) if n > 0 && &buf[..n.min(5)] == b"HTTP/")
+}
 
 pub struct WebServer;
 

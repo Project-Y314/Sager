@@ -16,11 +16,11 @@
 
 ## Download & use
 
-1. Grab **[sager.exe](https://github.com/Project-Y314/Sager/releases/latest)** from the latest release.
-2. Double-click it. Sager runs quietly in the Windows system tray.
-3. Click the tray icon to open the compact **Sager** glass popup. Clicking it again brings the same popup forward instead of opening duplicates.
+1. Download **[sager.exe](https://github.com/Project-Y314/Sager/releases/latest)** from the latest release.
+2. Double-click that one file. The glass popup opens, Sager stays in your Windows tray, and silent startup is enabled on first launch.
+3. Close the popup whenever you like—Sager keeps running. Click the tray icon or double-click `sager.exe` again to reopen it.
 
-Ready-to-go binaries are published on the [Releases tab](https://github.com/Project-Y314/Sager/releases).
+**Only `sager.exe` is needed.** There is no companion EXE, external DLL, installer framework, browser runtime, or required dependency to download. Ready-to-go single-file binaries are published on the [Releases tab](https://github.com/Project-Y314/Sager/releases).
 
 ### Build and install from source
 
@@ -31,7 +31,7 @@ cargo build --release
 .\install.ps1
 ```
 
-The default build creates both `sager.exe` (tray engine) and `sager-glass.exe` (the main UI). `install.ps1` copies them to `%LOCALAPPDATA%\Programs\Sager`, adds Start menu and Desktop shortcuts, and registers `sager` for Win+R. No administrator rights are required. `.\install.ps1 -Uninstall` removes the app but keeps settings and backups.
+The default build creates one `sager.exe` containing both the tray engine and glass UI. The optional `install.ps1` copies it to `%LOCALAPPDATA%\Programs\Sager`, adds Start menu, Desktop and Windows-startup shortcuts, and registers `sager` for Win+R. No administrator rights are required. `.\install.ps1 -Uninstall` removes the app but keeps settings and backups.
 
 For a small tray-only build without the native UI:
 

@@ -37,14 +37,30 @@ impl AchievementWatcher {
         let last_modified_cache = Arc::clone(&self.last_modified_cache);
         let tx = self.notifier_tx.clone();
 
-        thread::spawn(move || loop {
-            let config = {
-                let lock = config_provider.lock().unwrap();
-                lock.clone()
-            };
+        thread::spawn(move || {
+            // Seed existing unlocks silently on startup. Only achievements
+            // earned after this initial scan should pop up over a game.
+            let (initial_tx, initial_rx) = std::sync::mpsc::channel();
+            {
+                let config = config_provider.lock().unwrap().clone();
+                Self::poll_achievements(
+                    &config,
+                    &known_unlocked,
+                    &last_modified_cache,
+                    &initial_tx,
+                );
+            }
+            drop(initial_rx);
 
-            Self::poll_achievements(&config, &known_unlocked, &last_modified_cache, &tx);
-            thread::sleep(Duration::from_secs(4));
+            loop {
+                let config = {
+                    let lock = config_provider.lock().unwrap();
+                    lock.clone()
+                };
+
+                Self::poll_achievements(&config, &known_unlocked, &last_modified_cache, &tx);
+                thread::sleep(Duration::from_secs(4));
+            }
         });
     }
 

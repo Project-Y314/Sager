@@ -1,4 +1,4 @@
-//! The native black-and-white Liquid Glass tray popup for Sager (`sager-glass.exe`).
+//! The native black-and-white Liquid Glass tray popup inside `sager.exe`.
 //!
 //! Styled like a compact VPN companion (CyberGhost-inspired): lives in the
 //! system tray toolbar, pops up above the taskbar on click, and offers five
@@ -1011,9 +1011,9 @@ pub fn run_app() {
     if crate::tray::focus_glass_window() {
         return;
     }
-    // If the tray app sits beside us and isn't running yet, start it silently
-    // so Sager always lives in the Windows toolbar tray.
-    let backend = Backend::start_with_tray();
+    // Attach to the tray engine in this process, or embed the same engine for
+    // standalone captures and the rare case where no tray is available.
+    let backend = Backend::start();
     let app = SagerGlass::new(backend);
     let options = Options {
         title: "Sager".into(),

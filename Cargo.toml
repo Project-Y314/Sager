@@ -1,6 +1,6 @@
 [package]
 name = "sager"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 authors = ["Sager Team"]
 description = "Sager - Windows System Tray Game Companion for Steam Achievements & Ludusavi-style Save Backups"
@@ -37,11 +37,6 @@ glass = ["dep:rust-glass", "dep:png"]
 [[bin]]
 name = "sager"
 path = "src/main.rs"
-
-[[bin]]
-name = "sager-glass"
-path = "src/bin/sager-glass.rs"
-required-features = ["glass"]
 
 [profile.release]
 opt-level = 3

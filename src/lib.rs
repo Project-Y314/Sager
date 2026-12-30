@@ -1,4 +1,4 @@
-// Sager — Windows tray app + embedded dashboard, one pure-Rust binary.
+// Sager — one self-contained Windows executable: tray engine + glass popup.
 
 pub mod achievements;
 pub mod audio;
@@ -17,7 +17,7 @@ use config::load_config;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tray::{start_notification_listener, SystemTray};
 use web::WebServer;
 
@@ -27,38 +27,68 @@ extern "system" {
 }
 const ATTACH_PARENT_PROCESS: u32 = 0xFFFFFFFF;
 
-/// Entry point: runs silently in the Windows system tray with the dashboard on localhost.
+/// Runs Sager. `--background` owns the persistent tray engine. A normal
+/// launch starts that same executable in the background when needed, then
+/// opens the glass popup and exits when the popup closes.
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
-    // Show logs when launched from a terminal with --console / --debug
     if args.iter().any(|a| a == "--console" || a == "--debug") {
         unsafe {
             AttachConsole(ATTACH_PARENT_PROCESS);
         }
     }
 
+    let background = args.iter().any(|a| a == "--background" || a == "--tray");
+    let first_run = !config::get_config_file_path().exists();
     let config = load_config();
-    // `--ui` opens the dashboard immediately (handy when launching manually)
-    let open_ui = args.iter().any(|a| a == "--ui" || a == "--dashboard");
     let port = config.web_port;
+    let running = web::engine_is_running(port);
 
+    if background {
+        if !running {
+            if first_run {
+                let _ = set_windows_startup(true);
+            }
+            run_engine(config);
+        }
+        return;
+    }
+
+    if first_run {
+        let _ = set_windows_startup(true);
+    }
+    if !running {
+        launch_background_engine();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline && !web::engine_is_running(port) {
+            thread::sleep(Duration::from_millis(60));
+        }
+    }
+
+    // This process is only the popup. The background copy of the very same
+    // sager.exe stays in the tray after the window is closed.
+    open_popup(port);
+}
+
+fn launch_background_engine() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let _ = std::process::Command::new(exe).arg("--background").spawn();
+}
+
+fn run_engine(config: config::SagerConfig) {
+    let port = config.web_port;
     let shared_config = Arc::new(Mutex::new(config));
     let (tx, rx) = channel::<AchievementNotification>();
 
-    // 1. Achievement watcher → tray notifications
-    let watcher = AchievementWatcher::new(tx.clone());
+    let watcher = AchievementWatcher::new(tx);
     watcher.start(Arc::clone(&shared_config));
     println!("Achievement watcher running.");
 
-    // 2. Dashboard on localhost
     WebServer::start(Arc::clone(&shared_config));
-    println!("Dashboard: http://127.0.0.1:{}", port);
-    if open_ui {
-        let dashboard = format!("http://127.0.0.1:{}", port);
-        let _ = open::that(&dashboard);
-    }
+    println!("Dashboard: http://127.0.0.1:{port}");
 
-    // 3. Background auto-backup loop
     let backup_config = Arc::clone(&shared_config);
     thread::spawn(move || loop {
         let (enabled, interval_mins) = {
@@ -85,34 +115,32 @@ pub fn run() {
         }
     });
 
-    // 4. System tray icon (message loop runs until the user exits)
     println!("Adding tray icon…");
     match SystemTray::new(port) {
         Ok(tray) => {
             let handle = tray.handle();
             start_notification_listener(handle, rx, Arc::clone(&shared_config));
-
-            handle.show_balloon_notification(
-                "Sager is watching",
-                "Achievement alerts and save backups are on. Click the icon to open your dashboard.",
-                false,
-            );
-
             println!("Tray icon added. Running…");
             tray.run_message_loop();
             println!("Sager closed.");
         }
         Err(e) => {
-            eprintln!(
-                "Tray unavailable: {}. Dashboard stays open on http://127.0.0.1:{}",
-                e, port
-            );
-            // Keep the backend alive so the dashboard still works
+            eprintln!("Tray unavailable: {e}. Dashboard stays open on http://127.0.0.1:{port}");
             loop {
                 thread::sleep(Duration::from_secs(3600));
             }
         }
     }
+}
+
+#[cfg(feature = "glass")]
+fn open_popup(_port: u16) {
+    glass::run_app();
+}
+
+#[cfg(not(feature = "glass"))]
+fn open_popup(port: u16) {
+    let _ = open::that(format!("http://127.0.0.1:{port}"));
 }
 
 const STARTUP_LNK: &str = r"Microsoft\Windows\Start Menu\Programs\Startup\Sager.lnk";
@@ -121,32 +149,18 @@ const STARTUP_LNK: &str = r"Microsoft\Windows\Start Menu\Programs\Startup\Sager.
 pub fn set_windows_startup(enable: bool) -> Result<(bool, String), String> {
     let appdata = std::env::var("APPDATA").map_err(|_| "APPDATA not available".to_string())?;
     let lnk = std::path::PathBuf::from(&appdata).join(STARTUP_LNK);
-
     let exe_path = std::env::current_exe().map_err(|_| "cannot locate sager.exe".to_string())?;
     let exe_name = exe_path
         .file_name()
         .and_then(|f| f.to_str())
         .unwrap_or("")
         .to_lowercase();
-    if !exe_name.starts_with("sager") {
+    if exe_name != "sager.exe" {
         return Err(format!(
-            "{} is not Sager itself; start with Windows not configured",
+            "{} is not the Sager executable; start with Windows not configured",
             exe_path.display()
         ));
     }
-
-    // The glass window is only a front end. When the tray app sits beside it,
-    // start that instead, so Windows sign-in gets the tray icon and background
-    // backups even if the window is never opened.
-    let exe_path = if exe_name == "sager-glass.exe" {
-        exe_path
-            .parent()
-            .map(|dir| dir.join("sager.exe"))
-            .filter(|p| p.exists())
-            .unwrap_or(exe_path)
-    } else {
-        exe_path
-    };
 
     let installed = lnk.exists();
     if enable && installed {
@@ -160,7 +174,7 @@ pub fn set_windows_startup(enable: bool) -> Result<(bool, String), String> {
         create_shortcut(&exe_path, &lnk)?;
         Ok((
             true,
-            "Sager will start with Windows (silent, in the tray)".to_string(),
+            "Sager will start silently in the tray when you sign in".to_string(),
         ))
     } else {
         std::fs::remove_file(&lnk)
@@ -179,7 +193,7 @@ fn create_shortcut(target: &std::path::Path, lnk: &std::path::Path) -> Result<()
     }
     let cur_dir = target.parent().unwrap_or_else(|| std::path::Path::new("."));
     let ps_cmd = format!(
-        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath = '{}'; $s.WorkingDirectory = '{}'; $s.Save()",
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath = '{}'; $s.WorkingDirectory = '{}'; $s.Arguments = '--background'; $s.Save()",
         lnk.to_string_lossy().replace('\'', "''"),
         target.to_string_lossy().replace('\'', "''"),
         cur_dir.to_string_lossy().replace('\'', "''"),

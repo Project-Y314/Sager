@@ -15,10 +15,10 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
     EnumWindows, GetCursorPos, GetMessageW, GetWindowTextW, IsWindowVisible, LoadIconW,
-    PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow, TrackPopupMenu,
+    PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow, TrackPopupMenu,
     TranslateMessage, IDI_APPLICATION, MF_GRAYED, MF_SEPARATOR, MF_STRING, SW_RESTORE,
-    TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP,
-    WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP,
+    WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 
 #[repr(C)]
@@ -437,10 +437,8 @@ pub fn open_dashboard() {
         return;
     }
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(glass) = exe.parent().map(|dir| dir.join("sager-glass.exe")) {
-            if glass.exists() && std::process::Command::new(&glass).spawn().is_ok() {
-                return;
-            }
+        if std::process::Command::new(exe).arg("--ui").spawn().is_ok() {
+            return;
         }
     }
     DASHBOARD_URL.with(|c| {
@@ -576,6 +574,9 @@ pub unsafe extern "system" fn tray_window_proc(
                     );
                 }
                 ID_EXIT => {
+                    if let Some(glass) = existing_glass_window() {
+                        PostMessageW(glass, WM_CLOSE, 0, 0);
+                    }
                     TrayHandle(hwnd as isize).remove_icon();
                     PostQuitMessage(0);
                 }

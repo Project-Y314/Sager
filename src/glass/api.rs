@@ -393,16 +393,6 @@ pub struct Backend {
 
 impl Backend {
     pub fn start() -> Self {
-        Self::start_inner(false)
-    }
-
-    /// Starts the real tray application beside the popup when it is available.
-    /// Headless captures use [`Backend::start`] so they never leave a tray process behind.
-    pub fn start_with_tray() -> Self {
-        Self::start_inner(true)
-    }
-
-    fn start_inner(prefer_tray: bool) -> Self {
         let config = load_config();
         let port = config.web_port;
         if probe(port) {
@@ -411,20 +401,6 @@ impl Backend {
                 embedded: false,
                 _keep: None,
             };
-        }
-
-        if prefer_tray && launch_tray_sibling() {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < deadline {
-                if probe(port) {
-                    return Self {
-                        api: Api { port },
-                        embedded: false,
-                        _keep: None,
-                    };
-                }
-                thread::sleep(Duration::from_millis(60));
-            }
         }
 
         // No tray app is running yet: start the engine here so the popup
@@ -492,27 +468,6 @@ impl Backend {
     }
 }
 
-fn launch_tray_sibling() -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    let Some(tray) = exe.parent().map(|dir| dir.join("sager.exe")) else {
-        return false;
-    };
-    tray.is_file() && std::process::Command::new(tray).spawn().is_ok()
-}
-
 fn probe(port: u16) -> bool {
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
-        return false;
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(900)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(900)));
-    let req = format!("GET /api/__sager_glass_probe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
-    if stream.write_all(req.as_bytes()).is_err() {
-        return false;
-    }
-    let mut buf = [0u8; 64];
-    matches!(stream.read(&mut buf), Ok(n) if n > 0 && &buf[..n.min(5)] == b"HTTP/")
+    crate::web::engine_is_running(port)
 }
