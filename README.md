@@ -39,7 +39,7 @@ cargo build --release --features glass --bin sager-glass
 .\install.ps1
 ```
 
-`install.ps1` copies both apps to `%LOCALAPPDATA%\Programs\Sager` (no admin rights needed) and adds a Start menu entry named **Sager**. After that, type `Sager` in the Windows search bar and press Enter. It also registers `sager` for Win+R. `.\install.ps1 -Uninstall` removes the app; your settings and backups stay.
+`install.ps1` copies both apps to `%LOCALAPPDATA%\Programs\Sager` (no admin rights needed) and adds a Start menu entry named **Sager**, plus a Desktop shortcut so Windows Search finds it even when the Start menu folder is not indexed. After that, type `Sager` in the Windows search bar and press Enter. It also registers `sager` for Win+R. `.\install.ps1 -Uninstall` removes the app; your settings and backups stay.
 
 When `sager-glass.exe` sits next to `sager.exe`, the tray menu's *Open Sager* opens the window instead of the browser dashboard. Without the `glass` feature, the default build stays a single tiny `sager.exe` and the dashboard at `http://127.0.0.1:3939` works as before.
 
