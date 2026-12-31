@@ -118,10 +118,17 @@ pub struct SagerConfig {
     /// All save/achievement destinations the user has chosen.
     #[serde(default)]
     pub destinations: Vec<BackupDestination>,
+    /// Accent theme used by the glass popup.
+    #[serde(default = "default_theme")]
+    pub theme: String,
 }
 
 fn default_google_drive_exe() -> Option<PathBuf> {
     detect_google_drive_exe()
+}
+
+fn default_theme() -> String {
+    "graphite".to_string()
 }
 
 impl Default for SagerConfig {
@@ -139,6 +146,7 @@ impl Default for SagerConfig {
             web_port: 3939,
             google_drive_exe: detect_google_drive_exe(),
             destinations: detect_destinations(),
+            theme: default_theme(),
         }
     }
 }

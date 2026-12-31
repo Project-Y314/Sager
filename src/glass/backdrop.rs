@@ -10,6 +10,7 @@ const HEIGHT: u32 = 960;
 pub struct Backdrop {
     image: Option<ImageId>,
     aspect: f32,
+    theme: String,
 }
 
 impl Backdrop {
@@ -17,6 +18,14 @@ impl Backdrop {
         Self {
             image: None,
             aspect: WIDTH as f32 / HEIGHT as f32,
+            theme: "graphite".to_string(),
+        }
+    }
+
+    pub fn set_theme(&mut self, id: &str) {
+        if self.theme != id {
+            self.theme = id.to_string();
+            self.image = None;
         }
     }
 
@@ -28,7 +37,7 @@ impl Backdrop {
     /// near the edges always has pixels to refract.
     pub fn draw(&mut self, ctx: &mut rust_glass::Context) {
         if self.image.is_none() {
-            let pixels = render(WIDTH, HEIGHT);
+            let pixels = render(WIDTH, HEIGHT, super::palette(&self.theme).glow);
             self.image = Some(ctx.add_image(WIDTH, HEIGHT, pixels));
         }
         let Some(image) = self.image else { return };
@@ -72,7 +81,7 @@ fn hash(x: u32, y: u32) -> f32 {
 
 /// Strictly monochrome luminance field: obsidian base with soft silver/white
 /// planes and an orbital halo behind the center hero button.
-fn shade(u: f32, v: f32, x: u32, y: u32) -> u8 {
+fn shade(u: f32, v: f32, x: u32, y: u32, glow: [f32; 3]) -> [u8; 3] {
     // Deep matte black-charcoal base, subtly lighter at top.
     let mut lum = 0.032 + 0.024 * (1.0 - v);
 
@@ -108,10 +117,15 @@ fn shade(u: f32, v: f32, x: u32, y: u32) -> u8 {
 
     // Fine dithering prevents 8-bit gradient banding.
     let noise = hash(x, y) * 1.8;
-    (lum * vig * 255.0 + noise).round().clamp(0.0, 255.0) as u8
+    let value = lum * vig * 255.0 + noise;
+    [
+        (value * glow[0]).round().clamp(0.0, 255.0) as u8,
+        (value * glow[1]).round().clamp(0.0, 255.0) as u8,
+        (value * glow[2]).round().clamp(0.0, 255.0) as u8,
+    ]
 }
 
-pub fn render(width: u32, height: u32) -> Vec<u8> {
+pub fn render(width: u32, height: u32, glow: [f32; 3]) -> Vec<u8> {
     let mut out = vec![0u8; (width * height * 4) as usize];
     let n = std::thread::available_parallelism().map_or(4, |n| n.get());
     let rows = (height as usize).div_ceil(n);
@@ -121,10 +135,16 @@ pub fn render(width: u32, height: u32) -> Vec<u8> {
                 for (j, px) in chunk.chunks_exact_mut(4).enumerate() {
                     let y = (i * rows) as u32 + (j as u32 / width);
                     let x = j as u32 % width;
-                    let g = shade(x as f32 / width as f32, y as f32 / height as f32, x, y);
-                    px[0] = g;
-                    px[1] = g;
-                    px[2] = g;
+                    let g = shade(
+                        x as f32 / width as f32,
+                        y as f32 / height as f32,
+                        x,
+                        y,
+                        glow,
+                    );
+                    px[0] = g[0];
+                    px[1] = g[1];
+                    px[2] = g[2];
                     px[3] = 255;
                 }
             });

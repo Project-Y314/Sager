@@ -18,9 +18,67 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
-/// Monochrome graphite accent so built-in toggles, sliders, focus rings and
-/// active indicators stay crisp black-and-white with legible white labels.
-pub const ACCENT: Color = Color::gray(0.36);
+#[derive(Clone, Copy)]
+pub struct ThemePalette {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub accent: Color,
+    pub glow: [f32; 3],
+}
+
+pub const THEMES: [ThemePalette; 6] = [
+    ThemePalette {
+        id: "graphite",
+        name: "Graphite",
+        accent: Color::gray(0.56),
+        glow: [1.0, 1.0, 1.0],
+    },
+    ThemePalette {
+        id: "arctic",
+        name: "Arctic",
+        accent: Color::hex(0xDCE8F2),
+        glow: [0.82, 0.90, 1.0],
+    },
+    ThemePalette {
+        id: "azure",
+        name: "Azure",
+        accent: Color::hex(0x4DA6FF),
+        glow: [0.30, 0.58, 1.0],
+    },
+    ThemePalette {
+        id: "emerald",
+        name: "Emerald",
+        accent: Color::hex(0x34D399),
+        glow: [0.28, 0.90, 0.62],
+    },
+    ThemePalette {
+        id: "violet",
+        name: "Violet",
+        accent: Color::hex(0xA78BFA),
+        glow: [0.62, 0.42, 1.0],
+    },
+    ThemePalette {
+        id: "crimson",
+        name: "Crimson",
+        accent: Color::hex(0xFB7185),
+        glow: [1.0, 0.36, 0.46],
+    },
+];
+
+pub fn palette(id: &str) -> ThemePalette {
+    THEMES
+        .iter()
+        .copied()
+        .find(|t| t.id == id)
+        .unwrap_or(THEMES[0])
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BackupsMode {
+    Sources,
+    Saves,
+    Games,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -166,6 +224,7 @@ pub enum Action {
     SetNotifications(bool),
     SetSound(bool),
     SetStartup(bool),
+    SetTheme(String),
 }
 
 pub struct SagerGlass {
@@ -198,6 +257,19 @@ pub struct SagerGlass {
     alert: Option<AlertBox>,
 
     pub interval_hours: i32,
+    pub theme: String,
+    applied_theme: String,
+    pub close_on_unfocus: bool,
+    native_window: Option<isize>,
+    outside_armed: bool,
+    opened_at: Option<f64>,
+
+    // Fixed-height, no-scroll pagination.
+    pub backups_mode: BackupsMode,
+    pub source_page: usize,
+    pub save_page: usize,
+    pub game_page: usize,
+    pub achievement_page: usize,
 
     /// Steam achievement photos uploaded to the GPU.
     photos: HashMap<String, Option<ImageId>>,
@@ -234,6 +306,17 @@ impl SagerGlass {
             restore_dialog: None,
             alert: None,
             interval_hours: 1,
+            theme: "graphite".to_string(),
+            applied_theme: "graphite".to_string(),
+            close_on_unfocus: false,
+            native_window: None,
+            outside_armed: false,
+            opened_at: None,
+            backups_mode: BackupsMode::Sources,
+            source_page: 0,
+            save_page: 0,
+            game_page: 0,
+            achievement_page: 0,
             photos: HashMap::new(),
             photo_bytes: HashMap::new(),
             photo_inflight: HashSet::new(),
@@ -242,6 +325,17 @@ impl SagerGlass {
 
     fn api(&self) -> Api {
         self.backend.api()
+    }
+
+    fn apply_theme(&mut self, ctx: &mut Context) {
+        if self.applied_theme == self.theme {
+            return;
+        }
+        let selected = palette(&self.theme);
+        ctx.theme.accent = selected.accent;
+        self.backdrop.set_theme(&self.theme);
+        self.applied_theme = self.theme.clone();
+        ctx.request_repaint();
     }
 
     pub fn photo_for(&self, a: &Achievement) -> Option<ImageId> {
@@ -421,6 +515,9 @@ impl SagerGlass {
                 .any(|d| Some(d.id.as_str()) == self.selected_source.as_deref())
         {
             self.selected_source = s.destinations.first().map(|d| d.id.clone());
+        }
+        if !s.theme.is_empty() {
+            self.theme = s.theme.clone();
         }
         self.status = Load::Ready(s);
     }
@@ -789,6 +886,19 @@ impl SagerGlass {
                 let api = self.api();
                 self.spawn(ctx, move || Msg::StartupDone(api.set_startup(v)));
             }
+            Action::SetTheme(id) => {
+                self.epoch += 1;
+                self.theme = id.clone();
+                if let Load::Ready(s) = &mut self.status {
+                    s.theme = id.clone();
+                }
+                let api = self.api();
+                let patch = serde_json::json!({ "theme": id });
+                self.spawn(ctx, move || Msg::ConfigDone {
+                    result: api.save_config(&patch),
+                    note: Some("Theme saved."),
+                });
+            }
         }
     }
 
@@ -893,16 +1003,49 @@ fn latest_group(groups: &[(String, Vec<Backup>)]) -> Option<String> {
         .map(|(name, _)| name.clone())
 }
 
+fn left_mouse_down() -> bool {
+    unsafe {
+        (windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(1) as u16) & 0x8001 != 0
+    }
+}
+
+fn clicked_outside(raw: isize) -> bool {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+    unsafe {
+        if !left_mouse_down() {
+            return false;
+        }
+        let mut point = POINT { x: 0, y: 0 };
+        let mut area = std::mem::zeroed();
+        if GetCursorPos(&mut point) == 0 || GetWindowRect(raw as _, &mut area) == 0 {
+            return false;
+        }
+        point.x < area.left || point.x > area.right || point.y < area.top || point.y > area.bottom
+    }
+}
+
 impl App for SagerGlass {
     fn setup(&mut self, ctx: &mut Context) {
         ctx.theme.dark = true;
-        ctx.theme.accent = ACCENT;
+        ctx.theme.accent = palette(&self.applied_theme).accent;
         ctx.theme.glass_tint = 0.28;
         ctx.theme.body_size = 13.5;
+        // A distinctive Windows-native display face; no font file or runtime
+        // dependency is shipped with the single executable.
+        ctx.text.sans = "Bahnschrift".to_string();
     }
 
     fn window_created(&mut self, window: &rust_glass::winit::window::Window) {
-        // Place the compact popup cleanly above the bottom-right system tray.
+        window.set_decorations(false);
+        window.set_resizable(false);
+        use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = window.window_handle() {
+            if let RawWindowHandle::Win32(raw) = handle.as_raw() {
+                self.native_window = Some(raw.hwnd.get());
+            }
+        }
+        // Place the borderless popup cleanly above the bottom-right tray.
         if let Some(monitor) = window
             .current_monitor()
             .or_else(|| window.primary_monitor())
@@ -934,6 +1077,21 @@ impl App for SagerGlass {
     }
 
     fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+        if self.close_on_unfocus {
+            if let Some(hwnd) = self.native_window {
+                let opened_at = *self.opened_at.get_or_insert(ctx.time);
+                if !self.outside_armed && ctx.time - opened_at >= 1.5 && !left_mouse_down() {
+                    self.outside_armed = true;
+                }
+                if self.outside_armed && clicked_outside(hwnd) {
+                    ctx.host_commands
+                        .push(rust_glass::context::HostCommand::Close);
+                    return;
+                }
+            }
+        }
+
+        self.apply_theme(ctx);
         self.backdrop.draw(ctx);
         if !self.started {
             self.started = true;
@@ -954,29 +1112,25 @@ impl App for SagerGlass {
         }
         let appear = self.appear.value;
         let rect = Rect {
-            min: vec2(16.0, 0.0),
-            max: vec2(screen.max.x - 16.0, screen.max.y),
+            min: vec2(24.0, 24.0),
+            max: vec2(screen.max.x - 24.0, screen.max.y - 96.0),
         }
         .translate(vec2(0.0, 10.0 * (1.0 - appear)));
 
         let mut actions = Vec::new();
         let page = self.page;
+        // Every list is paged, so the fixed-height window never needs a
+        // scrollbar. The bottom glass TabBar gets its own reserved area.
         region(ctx, ("page", page as usize), rect, |ui| {
             ui.opacity = appear;
-            // Leave comfortable room below for the floating glass TabBar.
-            ScrollArea::new()
-                .fade(20.0, 28.0)
-                .insets(18.0, 92.0)
-                .show(ui, |ui| {
-                    ui.spacing = 12.0;
-                    match page {
-                        Page::Home => pages::home(self, ui, &mut actions),
-                        Page::Backups => pages::backups(self, ui, &mut actions),
-                        Page::Achievements => pages::achievements(self, ui, &mut actions),
-                        Page::Subtitles => pages::subtitles(self, ui, &mut actions),
-                        Page::Settings => pages::settings(self, ui, &mut actions),
-                    }
-                });
+            ui.spacing = 12.0;
+            match page {
+                Page::Home => pages::home(self, ui, &mut actions),
+                Page::Backups => pages::backups(self, ui, &mut actions),
+                Page::Achievements => pages::achievements(self, ui, &mut actions),
+                Page::Subtitles => pages::subtitles(self, ui, &mut actions),
+                Page::Settings => pages::settings(self, ui, &mut actions),
+            }
         });
 
         // Floating monochrome liquid-glass bottom TabBar.
@@ -1004,6 +1158,11 @@ impl App for SagerGlass {
             }
             ctx.request_repaint_after(Duration::from_secs(10));
         }
+        if self.close_on_unfocus {
+            // Poll the Windows outside-click state even when no winit event is
+            // delivered to the popup.
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
     }
 }
 
@@ -1014,14 +1173,13 @@ pub fn run_app() {
     // Attach to the tray engine in this process, or embed the same engine for
     // standalone captures and the rare case where no tray is available.
     let backend = Backend::start();
-    let app = SagerGlass::new(backend);
+    let mut app = SagerGlass::new(backend);
+    app.close_on_unfocus = true;
     let options = Options {
         title: "Sager".into(),
-        size: (440.0, 680.0),
-        min_size: Some((390.0, 560.0)),
+        size: (480.0, 920.0),
+        min_size: Some((480.0, 920.0)),
         icon: Some(backdrop::window_icon()),
-        title_bar_follows_theme: true,
-        title_bar_colors: Some([Color::hex(0xF2F2F4), Color::hex(0x0A0A0B)]),
         ..Default::default()
     };
     if let Err(e) = rust_glass::run(options, app) {
@@ -1041,11 +1199,11 @@ pub fn capture(dir: &str) -> Result<(), String> {
     app.preload_blocking();
 
     let shots: [(Page, &str, u32, u32, f32); 5] = [
-        (Page::Home, "1-home", 440, 680, 1.5),
-        (Page::Backups, "2-backups", 440, 680, 1.5),
-        (Page::Achievements, "3-trophies", 440, 680, 1.5),
-        (Page::Subtitles, "4-dual-subtitles", 440, 680, 1.5),
-        (Page::Settings, "5-settings", 440, 680, 1.5),
+        (Page::Home, "1-home", 480, 920, 1.5),
+        (Page::Backups, "2-backups", 480, 920, 1.5),
+        (Page::Achievements, "3-trophies", 480, 920, 1.5),
+        (Page::Subtitles, "4-dual-subtitles", 480, 920, 1.5),
+        (Page::Settings, "5-settings", 480, 920, 1.5),
     ];
     for (page, name, w, h, ppp) in shots {
         app.page = page;

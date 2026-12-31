@@ -7,7 +7,7 @@ use rust_glass::prelude::*;
 
 use super::api::{Achievement, Backup, Destination, Game};
 use super::rows::{self, Pill, Row, Tag};
-use super::{fmt, Action, Load, Page, RestoreRequest, SagerGlass};
+use super::{fmt, Action, BackupsMode, Load, Page, RestoreRequest, SagerGlass, THEMES};
 
 /// High-contrast monochrome primary pill button (white fill, pure black text)
 /// so buttons pop cleanly on the obsidian glass without relying on colored accents.
@@ -75,14 +75,44 @@ fn dest_icon(kind: &str) -> Icon {
     }
 }
 
-fn dest_short(d: &Destination) -> String {
-    match d.kind.as_str() {
-        "onedrive" => "OneDrive".to_string(),
-        "googledrive" => "Google Drive".to_string(),
-        "usb" => d.name.clone(),
-        "local" => "This PC".to_string(),
-        _ => d.name.clone(),
+fn theme_toggle(ui: &mut Ui, value: &mut bool) -> Response {
+    let accent = ui.ctx.theme.accent;
+    ui.add(Toggle::new(value).tint(accent))
+}
+
+/// Fixed-size pagination used instead of any vertical or horizontal scrollbars.
+fn pager(ui: &mut Ui, current: usize, total: usize, per_page: usize) -> Option<usize> {
+    let pages = total.div_ceil(per_page).max(1);
+    if pages <= 1 {
+        return None;
     }
+    let current = current.min(pages - 1);
+    let mut next = current;
+    ui.horizontal(|ui| {
+        ui.spacing = 8.0;
+        ui.add_enabled(current > 0, |ui| {
+            if ui.add(Button::new("Previous").small()).clicked {
+                next = current - 1;
+            }
+        });
+        ui.spacer();
+        ui.caption(&format!("Page {} of {pages}", current + 1));
+        ui.spacer();
+        ui.add_enabled(current + 1 < pages, |ui| {
+            if ui.add(Button::new("Next").small()).clicked {
+                next = current + 1;
+            }
+        });
+    });
+    Some(next)
+}
+
+fn page_range(current: usize, total: usize, per_page: usize) -> (usize, usize, usize) {
+    let pages = total.div_ceil(per_page).max(1);
+    let current = current.min(pages - 1);
+    let start = current * per_page;
+    let end = (start + per_page).min(total);
+    (current, start, end)
 }
 
 fn backup_when(b: &Backup) -> String {
@@ -330,29 +360,52 @@ pub fn backups(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>) {
             }
         });
     });
-
     if let Some(b) = &app.busy {
         rows::busy_line(ui, &b.label());
     }
+
+    ui.horizontal(|ui| {
+        ui.spacing = 8.0;
+        for (mode, label) in [
+            (BackupsMode::Sources, "Sources"),
+            (BackupsMode::Saves, "Saves"),
+            (BackupsMode::Games, "Games"),
+        ] {
+            if app.backups_mode == mode {
+                let _ = white_button(ui, label, None, Some(116.0));
+            } else if ui.add(Button::new(label).width(116.0)).clicked {
+                app.backups_mode = mode;
+            }
+        }
+    });
 
     let destinations: Vec<Destination> = app
         .status
         .ready()
         .map(|s| s.destinations.clone())
         .unwrap_or_default();
+    match app.backups_mode {
+        BackupsMode::Sources => backup_sources(app, ui, actions, &destinations),
+        BackupsMode::Saves => saved_backups(app, ui, actions, &destinations),
+        BackupsMode::Games => game_saves(app, ui, actions, &destinations),
+    }
+}
 
-    // --- Saving sources management ---
+fn backup_sources(
+    app: &mut SagerGlass,
+    ui: &mut Ui,
+    actions: &mut Vec<Action>,
+    destinations: &[Destination],
+) {
+    let busy = app.busy.is_some();
     section(ui, "Saving sources", |ui| {
         ui.spacing = 4.0;
         if destinations.is_empty() {
-            ui.caption(
-                "No saving sources yet. Add OneDrive, a USB drive, or a custom folder below.",
-            );
+            ui.caption("No saving sources yet. Add OneDrive, a USB drive, or any folder below.");
         } else {
-            for (i, d) in destinations.iter().enumerate() {
-                if i > 0 {
-                    ui.separator();
-                }
+            const PER_PAGE: usize = 4;
+            let (_, start, end) = page_range(app.source_page, destinations.len(), PER_PAGE);
+            for d in &destinations[start..end] {
                 let mut meta = d.path.clone();
                 if d.achievements_backed_up {
                     meta.push_str(" · trophies saved");
@@ -375,9 +428,8 @@ pub fn backups(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>) {
                     .icon(dest_icon(&d.kind), d.enabled && d.writable)
                     .subtitle(&meta)
                     .show(ui, |ui| {
-                        ui.add(Toggle::new(&mut enabled).tint(rows::ink_dim()));
+                        theme_toggle(ui, &mut enabled);
                     });
-
                 if enabled != d.enabled {
                     actions.push(Action::ToggleSource {
                         id: d.id.clone(),
@@ -419,17 +471,15 @@ pub fn backups(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>) {
                     {
                         open_here = true;
                     }
-                    if d.kind != "local" {
-                        if ui
+                    if d.kind != "local"
+                        && ui
                             .add(Button::icon_only(Icon::Trash).small())
                             .on_hover_text(ui, "Remove source")
                             .clicked
-                        {
-                            remove_here = true;
-                        }
+                    {
+                        remove_here = true;
                     }
                 });
-
                 if sync_here {
                     actions.push(Action::BackupSource(d.id.clone()));
                 }
@@ -439,12 +489,13 @@ pub fn backups(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>) {
                 if remove_here {
                     actions.push(Action::RemoveSource(d.id.clone()));
                 }
+                ui.separator();
+            }
+            if let Some(page) = pager(ui, app.source_page, destinations.len(), PER_PAGE) {
+                app.source_page = page;
             }
         }
 
-        ui.separator();
-
-        // Add custom folder / browse USB / rescan drives.
         ui.horizontal(|ui| {
             ui.spacing = 6.0;
             if ui
@@ -460,7 +511,6 @@ pub fn backups(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>) {
                 actions.push(Action::RefreshSources);
             }
         });
-
         let can_add = !app.new_source_path.trim().is_empty();
         ui.horizontal(|ui| {
             let field_w = (ui.available_width() - 68.0).max(140.0);
@@ -477,38 +527,46 @@ pub fn backups(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>) {
             });
         });
     });
+}
 
-    // --- Restore from any source ---
-    let active_dest = app
-        .selected_source
+fn selected_destination<'a>(
+    app: &SagerGlass,
+    destinations: &'a [Destination],
+) -> Option<&'a Destination> {
+    app.selected_source
         .as_deref()
         .and_then(|id| destinations.iter().find(|d| d.id == id))
-        .or_else(|| destinations.first());
+        .or_else(|| destinations.first())
+}
 
-    if !destinations.is_empty() {
-        let mut pick_source: Option<String> = None;
-        ScrollArea::horizontal()
-            .id("source-chips")
-            .height(36.0)
-            .fade_sides(8.0, 8.0)
-            .show(ui, |ui| {
-                ui.spacing = 6.0;
-                for d in &destinations {
-                    let selected = active_dest.is_some_and(|a| a.id == d.id);
-                    let label = dest_short(d);
-                    if selected {
-                        let _ = white_button(ui, &label, None, None);
-                    } else if ui.add(Button::new(&label).small()).clicked {
-                        pick_source = Some(d.id.clone());
+fn saved_backups(
+    app: &mut SagerGlass,
+    ui: &mut Ui,
+    actions: &mut Vec<Action>,
+    destinations: &[Destination],
+) {
+    let busy = app.busy.is_some();
+    if let Some(dest) = selected_destination(app, destinations) {
+        let mut change = false;
+        ui.card(|ui| {
+            Row::new("Backup source")
+                .icon(dest_icon(&dest.kind), true)
+                .subtitle(&format!("{} · {}", dest.name, dest.path))
+                .show(ui, |ui| {
+                    if destinations.len() > 1 && ui.add(Button::new("Change").small()).clicked {
+                        change = true;
                     }
-                }
-            });
-        if let Some(id) = pick_source {
-            actions.push(Action::SelectSource(Some(id)));
+                });
+        });
+        if change {
+            let next = destinations
+                .iter()
+                .position(|d| d.id == dest.id)
+                .map(|i| (i + 1) % destinations.len())
+                .unwrap_or(0);
+            app.save_page = 0;
+            actions.push(Action::SelectSource(Some(destinations[next].id.clone())));
         }
-    }
-
-    if let Some(dest) = active_dest {
         if dest.achievements_backed_up {
             let mut restore_ach = false;
             ui.card(|ui| {
@@ -540,7 +598,6 @@ pub fn backups(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>) {
             return;
         }
     };
-
     if groups.is_empty() {
         if rows::message_card(
             ui,
@@ -551,128 +608,137 @@ pub fn backups(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>) {
         ) {
             actions.push(Action::BackupAll);
         }
-    } else {
-        section(ui, "Saved backups", |ui| {
-            ui.spacing = 2.0;
-            for (gi, (game, list)) in groups.iter().enumerate() {
-                if gi > 0 {
-                    ui.separator();
-                }
-                let open = app.expanded.contains(game);
-                let newest = list.first().map(backup_when).unwrap_or_default();
-                let sub = format!(
-                    "{} · {}",
-                    fmt::count(list.len(), "backup", "backups"),
-                    newest
+        return;
+    }
+
+    let mut entries: Vec<(&String, &Backup)> = groups
+        .iter()
+        .flat_map(|(game, list)| list.iter().map(move |b| (game, b)))
+        .collect();
+    entries.sort_by_key(|(_, b)| std::cmp::Reverse(b.timestamp()));
+    const PER_PAGE: usize = 6;
+    let (_, start, end) = page_range(app.save_page, entries.len(), PER_PAGE);
+    section(ui, "Saved backups", |ui| {
+        ui.spacing = 3.0;
+        for (game, b) in &entries[start..end] {
+            let when = backup_when(b);
+            if let Some(m) = &b.manifest {
+                let meta = format!(
+                    "{} · {} · {}",
+                    game,
+                    fmt::count(m.total_files, "file", "files"),
+                    fmt::bytes(m.total_bytes)
                 );
-                if Row::new(game)
-                    .emphasis()
-                    .icon(Icon::Layers, false)
-                    .subtitle(&sub)
-                    .clickable()
-                    .chevron(open)
-                    .show(ui, |_ui| {})
-                {
-                    if open {
-                        app.expanded.remove(game);
-                    } else {
-                        app.expanded.insert(game.clone());
-                    }
-                }
-                if !open {
-                    continue;
-                }
-                for b in list {
-                    let when = backup_when(b);
-                    if let Some(m) = &b.manifest {
-                        let meta = format!(
-                            "{} · {}",
-                            fmt::count(m.total_files, "file", "files"),
-                            fmt::bytes(m.total_bytes)
-                        );
-                        let mut restore = false;
-                        Row::new(&when).indent(10.0).subtitle(&meta).show(ui, |ui| {
-                            ui.add_enabled(!busy, |ui| {
-                                if ui.add(Button::new("Restore").small()).clicked {
-                                    restore = true;
-                                }
-                            });
-                        });
-                        if restore {
-                            actions.push(Action::AskRestore(RestoreRequest {
-                                game: game.clone(),
-                                zip_path: b.full_path.clone(),
-                                target: m.original_path.clone(),
-                                when,
-                                size: meta,
-                            }));
+                let mut restore = false;
+                Row::new(&when).subtitle(&meta).show(ui, |ui| {
+                    ui.add_enabled(!busy, |ui| {
+                        if ui.add(Button::new("Restore").small()).clicked {
+                            restore = true;
                         }
-                    } else {
-                        Row::new(&when)
-                            .indent(10.0)
-                            .subtitle("No manifest found")
-                            .show(ui, |ui| {
-                                ui.add(Tag::new(Icon::Warning, rows::ink_dim(), "Unreadable"));
-                            });
-                    }
+                    });
+                });
+                if restore {
+                    actions.push(Action::AskRestore(RestoreRequest {
+                        game: (*game).clone(),
+                        zip_path: b.full_path.clone(),
+                        target: m.original_path.clone(),
+                        when,
+                        size: meta,
+                    }));
                 }
+            } else {
+                Row::new(&when)
+                    .subtitle(&format!("{game} · no readable manifest"))
+                    .show(ui, |ui| {
+                        ui.add(Tag::new(Icon::Warning, rows::ink_dim(), "Unreadable"));
+                    });
             }
-        });
-    }
-
-    // --- Games discovered on this PC ---
-    if let Load::Ready(games_list) = &app.games {
-        if !games_list.is_empty() {
-            let query = app.games_query.trim().to_lowercase();
-            let shown: Vec<Game> = games_list
-                .iter()
-                .filter(|g| query.is_empty() || g.name.to_lowercase().contains(&query))
-                .cloned()
-                .collect();
-            let target_id = active_dest.map(|d| d.id.clone());
-
-            section(
-                ui,
-                &format!("Games on this PC ({})", games_list.len()),
-                |ui| {
-                    ui.spacing = 4.0;
-                    if games_list.len() > 5 {
-                        ui.add(
-                            TextEdit::new(&mut app.games_query)
-                                .search()
-                                .hint("Filter games")
-                                .width(ui.available_width()),
-                        );
-                    }
-                    for (i, g) in shown.iter().enumerate() {
-                        if i > 0 {
-                            ui.separator();
-                        }
-                        let meta = format!(
-                            "{} · {}",
-                            fmt::count(g.files_count, "file", "files"),
-                            fmt::bytes(g.total_size_bytes)
-                        );
-                        let mut do_backup = false;
-                        Row::new(&g.name).subtitle(&meta).show(ui, |ui| {
-                            ui.add_enabled(!busy, |ui| {
-                                if ui.add(Button::new("Save").small()).clicked {
-                                    do_backup = true;
-                                }
-                            });
-                        });
-                        if do_backup {
-                            actions.push(Action::BackupGame {
-                                name: g.name.clone(),
-                                source_path: g.source_path.clone(),
-                                destination_id: target_id.clone(),
-                            });
-                        }
-                    }
-                },
-            );
+            ui.separator();
         }
+        if let Some(page) = pager(ui, app.save_page, entries.len(), PER_PAGE) {
+            app.save_page = page;
+        }
+    });
+}
+
+fn game_saves(
+    app: &mut SagerGlass,
+    ui: &mut Ui,
+    actions: &mut Vec<Action>,
+    destinations: &[Destination],
+) {
+    let games_list: Vec<Game> = match &app.games {
+        Load::Ready(list) => list.clone(),
+        Load::Loading => {
+            loading_card(ui, "Looking for game saves…");
+            return;
+        }
+        Load::Failed(e) => {
+            error_card(ui, "Couldn't read game saves", e, actions);
+            return;
+        }
+    };
+    let query = app.games_query.trim().to_lowercase();
+    let shown: Vec<Game> = games_list
+        .iter()
+        .filter(|g| query.is_empty() || g.name.to_lowercase().contains(&query))
+        .cloned()
+        .collect();
+    let target_id = selected_destination(app, destinations).map(|d| d.id.clone());
+    let busy = app.busy.is_some();
+
+    ui.add(
+        TextEdit::new(&mut app.games_query)
+            .search()
+            .hint("Filter games")
+            .width(ui.available_width()),
+    );
+    if shown.is_empty() {
+        if rows::message_card(
+            ui,
+            Icon::Folder,
+            "No matching game saves",
+            "Start a game once so it creates a save folder, or clear the filter.",
+            Some(("Clear filter", false)),
+        ) {
+            app.games_query.clear();
+            app.game_page = 0;
+        }
+        return;
     }
+
+    const PER_PAGE: usize = 6;
+    let (_, start, end) = page_range(app.game_page, shown.len(), PER_PAGE);
+    section(ui, &format!("Games on this PC ({})", shown.len()), |ui| {
+        ui.spacing = 3.0;
+        for g in &shown[start..end] {
+            let meta = format!(
+                "{} · {} · {}",
+                g.save_category,
+                fmt::count(g.files_count, "file", "files"),
+                fmt::bytes(g.total_size_bytes)
+            );
+            let mut do_backup = false;
+            Row::new(&g.name).subtitle(&meta).show(ui, |ui| {
+                ui.add_enabled(!busy, |ui| {
+                    if ui.add(Button::new("Save").small()).clicked {
+                        do_backup = true;
+                    }
+                });
+            });
+            if do_backup {
+                actions.push(Action::BackupGame {
+                    name: g.name.clone(),
+                    source_path: g.source_path.clone(),
+                    destination_id: target_id.clone(),
+                });
+            }
+            ui.separator();
+        }
+        if let Some(page) = pager(ui, app.game_page, shown.len(), PER_PAGE) {
+            app.game_page = page;
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -700,7 +766,6 @@ pub fn achievements(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>
             return;
         }
     };
-
     if list.is_empty() {
         if rows::message_card(
             ui,
@@ -714,70 +779,53 @@ pub fn achievements(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>
         return;
     }
 
-    let mut sorted: Vec<&Achievement> = list.iter().collect();
+    let mut sorted: Vec<Achievement> = list;
     sorted.sort_by_key(|a| std::cmp::Reverse(a.unlock_time.unwrap_or(0)));
-
-    // Queue Steam photo loads newest-first; SagerGlass keeps a small worker
-    // queue so large libraries do not spawn hundreds of downloads at once.
-    for a in &sorted {
-        app.ensure_photo(a, ui.ctx);
-    }
-    let mut groups: Vec<(String, Vec<&Achievement>)> = Vec::new();
-    for a in sorted {
-        if let Some((_, items)) = groups.iter_mut().find(|(name, _)| name == &a.game_name) {
-            items.push(a);
-        } else {
-            groups.push((a.game_name.clone(), vec![a]));
-        }
-    }
-
-    let tc = ui.surface.text_color();
+    const PER_PAGE: usize = 7;
+    let (_, start, end) = page_range(app.achievement_page, sorted.len(), PER_PAGE);
     let sc = ui.surface.secondary_color();
     ui.styled_text(
         &format!(
-            "{} unlocked across {}",
-            fmt::count(list.len(), "achievement", "achievements"),
-            fmt::count(groups.len(), "game", "games")
+            "{} unlocked · newest first",
+            fmt::count(sorted.len(), "achievement", "achievements")
         ),
         TextStyle::new(12.0),
         sc,
     );
 
-    for (game, items) in &groups {
-        ui.card(|ui| {
-            ui.spacing = 4.0;
-            ui.horizontal(|ui| {
-                ui.styled_text(game, TextStyle::new(13.5).weight(Weight::Semibold), tc);
-                ui.horizontal_right(|ui| {
-                    ui.caption(&format!("{}", items.len()));
-                });
+    ui.card(|ui| {
+        ui.spacing = 3.0;
+        for a in &sorted[start..end] {
+            app.ensure_photo(a, ui.ctx);
+            let photo = app.photo_for(a);
+            let when = a
+                .unlock_time
+                .filter(|t| *t > 0)
+                .map(fmt::date)
+                .unwrap_or_default();
+            let desc = a.description.trim();
+            let subtitle = if desc.is_empty() {
+                a.game_name.clone()
+            } else {
+                format!("{} · {}", a.game_name, desc)
+            };
+            let mut row = Row::new(&a.title).emphasis().subtitle(&subtitle);
+            row = if photo.is_some() {
+                row.photo(photo)
+            } else {
+                row.icon(Icon::Star, false)
+            };
+            row.show(ui, |ui| {
+                if !when.is_empty() {
+                    ui.caption(&when);
+                }
             });
-            for a in items {
-                ui.separator();
-                let photo = app.photo_for(a);
-                let when = a
-                    .unlock_time
-                    .filter(|t| *t > 0)
-                    .map(fmt::date)
-                    .unwrap_or_default();
-                let desc = a.description.trim();
-                let mut row = Row::new(&a.title).emphasis();
-                if photo.is_some() {
-                    row = row.photo(photo);
-                } else {
-                    row = row.icon(Icon::Star, false);
-                }
-                if !desc.is_empty() {
-                    row = row.subtitle(desc);
-                }
-                row.show(ui, |ui| {
-                    if !when.is_empty() {
-                        ui.caption(&when);
-                    }
-                });
-            }
-        });
-    }
+            ui.separator();
+        }
+        if let Some(page) = pager(ui, app.achievement_page, sorted.len(), PER_PAGE) {
+            app.achievement_page = page;
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -834,6 +882,31 @@ pub fn settings(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>) {
         return;
     };
 
+    section(ui, "Appearance", |ui| {
+        ui.spacing = 5.0;
+        Row::new("Display font")
+            .icon(Icon::Window, false)
+            .subtitle("Bahnschrift · compact gaming typography")
+            .show(ui, |_ui| {});
+        ui.separator();
+        Row::new("Color theme")
+            .icon(Icon::Star, false)
+            .subtitle("Applied instantly and saved on this PC.")
+            .show(ui, |_ui| {});
+        for chunk in THEMES.chunks(3) {
+            ui.horizontal(|ui| {
+                ui.spacing = 6.0;
+                for theme in chunk {
+                    if st.theme == theme.id {
+                        let _ = white_button(ui, theme.name, None, Some(126.0));
+                    } else if ui.add(Button::new(theme.name).small().width(126.0)).clicked {
+                        actions.push(Action::SetTheme(theme.id.to_string()));
+                    }
+                }
+            });
+        }
+    });
+
     section(ui, "Backups", |ui| {
         ui.spacing = 4.0;
         let mut auto = st.auto_backup_enabled;
@@ -841,7 +914,7 @@ pub fn settings(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>) {
             .icon(Icon::Clock, false)
             .subtitle("Back up to enabled sources automatically.")
             .show(ui, |ui| {
-                ui.add(Toggle::new(&mut auto).tint(rows::ink_dim()));
+                theme_toggle(ui, &mut auto);
             });
         if auto != st.auto_backup_enabled {
             actions.push(Action::SetAutoBackup(auto));
@@ -873,7 +946,7 @@ pub fn settings(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>) {
             .icon(Icon::Bell, false)
             .subtitle("Float over games with the Steam photo.")
             .show(ui, |ui| {
-                ui.add(Toggle::new(&mut notif).tint(rows::ink_dim()));
+                theme_toggle(ui, &mut notif);
             });
         if notif != st.notifications_enabled {
             actions.push(Action::SetNotifications(notif));
@@ -884,7 +957,7 @@ pub fn settings(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>) {
             .icon(Icon::Volume, false)
             .subtitle("Play the Steam unlock sound.")
             .show(ui, |ui| {
-                ui.add(Toggle::new(&mut sound).tint(rows::ink_dim()));
+                theme_toggle(ui, &mut sound);
             });
         if sound != st.sound_enabled {
             actions.push(Action::SetSound(sound));
@@ -911,7 +984,7 @@ pub fn settings(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>) {
             .icon(Icon::Window, false)
             .subtitle("Stay ready silently in the toolbar tray.")
             .show(ui, |ui| {
-                ui.add(Toggle::new(&mut startup).tint(rows::ink_dim()));
+                theme_toggle(ui, &mut startup);
             });
         if startup != st.startup_enabled {
             actions.push(Action::SetStartup(startup));
@@ -931,18 +1004,5 @@ pub fn settings(app: &mut SagerGlass, ui: &mut Ui, actions: &mut Vec<Action>) {
                 actions.push(Action::StartDrive);
             }
         }
-    });
-
-    ui.vertical(ui.available_width(), |ui| {
-        ui.align = Align::Center;
-        let ver = if st.version.is_empty() {
-            env!("CARGO_PKG_VERSION")
-        } else {
-            &st.version
-        };
-        ui.caption(&format!(
-            "Sager {ver} · Local engine 127.0.0.1:{}",
-            app.api().port
-        ));
     });
 }

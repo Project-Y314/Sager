@@ -48,6 +48,7 @@ pub struct Status {
     pub google_drive_installed: bool,
     pub startup_enabled: bool,
     pub destinations: Vec<Destination>,
+    pub theme: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

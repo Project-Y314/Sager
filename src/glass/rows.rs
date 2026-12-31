@@ -137,6 +137,8 @@ pub fn hero_button(ui: &mut Ui, busy: bool, active: bool, status_label: &str) ->
         ui.ctx.cursor = Cursor::Pointer;
     }
 
+    let accent = ui.ctx.theme.accent;
+
     // Outer ambient glass halo ring.
     {
         let mut p = ui.painter();
@@ -147,14 +149,14 @@ pub fn hero_button(ui: &mut Ui, busy: bool, active: bool, status_label: &str) ->
         } else {
             0.06 + 0.06 * hover
         };
-        p.stroke(outer_rect, Corner::Capsule, 1.5, Color::white(halo_alpha));
+        let halo = if active {
+            accent.fade(halo_alpha)
+        } else {
+            Color::white(halo_alpha)
+        };
+        p.stroke(outer_rect, Corner::Capsule, 1.5, halo);
         if active && !busy {
-            p.shadow(
-                btn_rect,
-                diam * 0.5,
-                28.0,
-                Color::white(0.10 + 0.06 * hover),
-            );
+            p.shadow(btn_rect, diam * 0.5, 28.0, accent.fade(0.10 + 0.06 * hover));
         }
     }
 
@@ -176,14 +178,16 @@ pub fn hero_button(ui: &mut Ui, busy: bool, active: bool, status_label: &str) ->
         let rim = if busy {
             Color::white(0.55)
         } else if active {
-            Color::white(0.82 - 0.12 * press)
+            accent.fade(0.82 - 0.12 * press)
         } else {
             Color::white(0.32 + 0.15 * hover)
         };
         p.stroke(lens_rect, Corner::Capsule, 1.5, rim);
 
-        let icon_color = if active || busy {
+        let icon_color = if busy {
             Color::WHITE
+        } else if active {
+            accent
         } else {
             surface.secondary_color()
         };
@@ -252,6 +256,7 @@ impl<'a> Row<'a> {
         self.clickable = true;
         self
     }
+    #[allow(dead_code)]
     pub fn chevron(mut self, open: bool) -> Self {
         self.chevron = Some(open);
         self
@@ -260,6 +265,7 @@ impl<'a> Row<'a> {
         self.emphasis = true;
         self
     }
+    #[allow(dead_code)]
     pub fn indent(mut self, amount: f32) -> Self {
         self.indent = amount;
         self

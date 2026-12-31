@@ -97,6 +97,7 @@ impl WebServer {
                         "google_drive_installed": drive.google_drive_installed,
                         "startup_enabled": is_startup_installed(),
                         "destinations": destination_views(&cfg),
+                        "theme": cfg.theme,
                     });
                     let resp = Response::from_string(status.to_string()).with_header(json_header);
                     let _ = req.respond(resp);
@@ -298,6 +299,14 @@ impl WebServer {
                             val.get("notifications_enabled").and_then(|v| v.as_bool())
                         {
                             cfg.notifications_enabled = notif;
+                        }
+                        if let Some(theme) = val.get("theme").and_then(|v| v.as_str()) {
+                            if matches!(
+                                theme,
+                                "graphite" | "arctic" | "azure" | "emerald" | "violet" | "crimson"
+                            ) {
+                                cfg.theme = theme.to_string();
+                            }
                         }
                         let _ = save_config(&cfg);
                     }

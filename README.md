@@ -41,13 +41,13 @@ cargo build --release --no-default-features --bin sager
 
 ## The glass popup
 
-The main interface uses [rust-glass](https://github.com/MasterKPG/rust-glass), with a minimal monochrome layout inspired by compact VPN apps:
+The main interface uses [rust-glass](https://github.com/MasterKPG/rust-glass), with a minimal borderless layout inspired by compact VPN apps. The taller fixed-size popup uses pagination instead of scrolling, closes when you click outside it, and offers Graphite, Arctic, Azure, Emerald, Violet, and Crimson accent themes with Bahnschrift typography:
 
 - **Home** — one clear backup button, current status, saving sources, game and achievement counts.
 - **Backups** — enable or disable sources, back up saves and achievements, restore archives, and add folders.
 - **Trophies** — unlock history with the real achievement artwork supplied by Steam.
 - **Dual Subtitles** — an **In Progress** section, explicitly marked **not started**. It does not run anything in the background.
-- **Settings** — automatic backups, in-game popups, unlock sound, and Start with Windows.
+- **Settings** — appearance themes and Bahnschrift display font, automatic backups, in-game popups, unlock sound, and Start with Windows.
 
 The browser fallback remains available at `http://127.0.0.1:3939` when the glass UI is not installed.
 
